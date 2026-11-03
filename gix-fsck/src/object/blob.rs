@@ -90,6 +90,7 @@ fn submodule_variable(reports: &mut Reports<'_>, id: &oid, name: &[u8], value: O
         return false;
     };
     let (submodule, key) = (&rest[..dot], &rest[dot + 1..]);
+    let git_version = reports.options.git_version();
     let mut report = |message_id, message: &str, subject: &[u8]| {
         let mut message = BString::from(message);
         message.extend_from_slice(subject);
@@ -103,7 +104,7 @@ fn submodule_variable(reports: &mut Reports<'_>, id: &oid, name: &[u8], value: O
         return failed;
     };
     match key {
-        b"url" if !url::is_allowed_submodule_url(value) => {
+        b"url" if !url::is_allowed_submodule_url(value, git_version) => {
             failed |= report(MessageId::GitmodulesUrl, "disallowed submodule url: ", value);
         }
         b"path" if value.first() == Some(&b'-') => {

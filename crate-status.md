@@ -1139,6 +1139,7 @@ See its [README.md](gix-lock/README.md).
 * [ ] limit search to ODB without alternates (default is equivalent to `git fsck --full` due to ODB implementation)
 * [ ] all individual [checks available in `git fsck`](https://git-scm.com/docs/git-fsck#_fsck_messages) (*too many to print here*)
     - [x] of commits, tags and trees, and of the `.gitmodules` and `.gitattributes` blobs that trees name, with Git's messages and severities and their `fsck.<id>` configuration
+    - [x] with the decisions of Git 2.56, or of Git 2.43 where they differ
     - [ ] of references
 
 ### gix-ref

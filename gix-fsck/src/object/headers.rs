@@ -4,7 +4,7 @@ use bstr::{BString, ByteSlice};
 use gix_hash::oid;
 use gix_object::Kind;
 
-use super::{MessageId, Reports, parse_hex_oid};
+use super::{GitVersion, MessageId, Reports, parse_hex_oid};
 
 /// Check the commit `id` with the content `data`, as Git's `fsck_commit()` does, and return `true` if it fails.
 pub(super) fn commit(reports: &mut Reports<'_>, id: &oid, data: &[u8], object_hash: gix_hash::Kind) -> bool {
@@ -82,7 +82,7 @@ pub(super) fn commit(reports: &mut Reports<'_>, id: &oid, data: &[u8], object_ha
 ///
 /// Like Git, a tag passes if a finding about its `tagger` line is followed by headers after that line and the
 /// finding about those, [`ExtraHeaderEntry`](MessageId::ExtraHeaderEntry), doesn't fail it, as it is ignored by
-/// default.
+/// default. A signature counts among those headers with [Git 2.43](GitVersion::V2_43), while Git 2.56 skips it.
 pub(super) fn tag(reports: &mut Reports<'_>, id: &oid, data: &[u8], object_hash: gix_hash::Kind) -> bool {
     if verify(reports, id, Kind::Tag, data) {
         return true;
@@ -173,7 +173,9 @@ pub(super) fn tag(reports: &mut Reports<'_>, id: &oid, data: &[u8], object_hash:
             false
         }
     };
-    if let Some(after) = skip_prefix(data, pos, b"gpgsig ").or_else(|| skip_prefix(data, pos, b"gpgsig-sha256 ")) {
+    if reports.options.git_version() == GitVersion::V2_56
+        && let Some(after) = skip_prefix(data, pos, b"gpgsig ").or_else(|| skip_prefix(data, pos, b"gpgsig-sha256 "))
+    {
         let Some(eol) = line_end(data, after) else {
             return report(
                 reports,

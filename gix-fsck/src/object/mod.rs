@@ -6,9 +6,10 @@
 //! that are still due, as Git's `fsck_finish()` does. Each finding is a [`Report`] with Git's message, and
 //! [`Outcome::failed`] tells whether Git would refuse the object.
 //!
-//! [`Options`] select the severity of each finding as Git's `fsck.<id>` configuration does, and objects to skip as
-//! `fsck.skipList` does. Git's `git fsck` checks with the default options, while `git index-pack`, and thereby
-//! fetches and pushes with `transfer.fsckObjects`, check in strict mode.
+//! [`Options`] select the severity of each finding as Git's `fsck.<id>` configuration does, objects to skip as
+//! `fsck.skipList` does, and the [release of Git](GitVersion) whose decisions to make where Git changed them. Git's
+//! `git fsck` checks with the default options, while `git index-pack`, and thereby fetches and pushes with
+//! `transfer.fsckObjects`, check in strict mode.
 //!
 //! ### Deviations
 //!
@@ -39,7 +40,7 @@ mod tree;
 mod url;
 
 pub use message::MessageId;
-pub use options::{Options, Severity};
+pub use options::{GitVersion, Options, Severity};
 
 /// Whether a finding is reported as an error or as a warning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

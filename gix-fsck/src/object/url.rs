@@ -1,18 +1,24 @@
-//! Git's check of submodule URLs in `.gitmodules`, `check_submodule_url()`, with the URL normalization it relies on.
+//! Git's check of submodule URLs in `.gitmodules`, `check_submodule_url()`, with the URL normalization it relies on
+//! since Git 2.44, and the splitting into parts that Git 2.43 relies on instead.
 //!
 //! URLs are read as Git reads them, as text that ends at a NUL byte, so reading past the end of a URL yields NUL.
+
+use bstr::ByteSlice;
+
+use super::GitVersion;
 
 const UPPERCASE_HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 /// The characters that a percent-escape keeps escaped in a normalized URL, as they delimit its parts.
 const URL_RESERVED: &[u8] = b":/?#[]@!$&'()*+,;=";
 
-/// Whether Git allows `url` as the URL of a submodule.
+/// Whether Git allows `url` as the URL of a submodule, as `version` decides.
 ///
 /// It refuses URLs that could be taken for a command-line option, relative URLs and `git://` URLs that decode to a
 /// newline or reach above their root to a host or scheme with `..`, and URLs that Git's HTTP and FTP transport would
-/// receive and that don't normalize or decode to a newline.
-pub(super) fn is_allowed_submodule_url(url: &[u8]) -> bool {
+/// receive and that don't normalize or decode to a newline, or with Git 2.43, that have no host or a part that
+/// decodes to a newline.
+pub(super) fn is_allowed_submodule_url(url: &[u8], version: GitVersion) -> bool {
     if url.first() == Some(&b'-') {
         return false;
     }
@@ -44,9 +50,45 @@ pub(super) fn is_allowed_submodule_url(url: &[u8]) -> bool {
                 .then_some(url)
         });
     match curl_url {
-        Some(curl_url) => normalize(curl_url).is_some_and(|normalized| !gix_url::decode(&normalized).contains(&b'\n')),
+        Some(curl_url) => match version {
+            GitVersion::V2_43 => has_host_and_no_newline(curl_url),
+            GitVersion::V2_56 => {
+                normalize(curl_url).is_some_and(|normalized| !gix_url::decode(&normalized).contains(&b'\n'))
+            }
+        },
         None => true,
     }
+}
+
+/// Whether `url` has a scheme, a host and no part that decodes to a newline, as Git 2.43's
+/// `credential_from_url_gently()` splits it into parts.
+///
+/// The scheme ends at the first `://`. What follows it up to the first `/`, `?` or `#` is the host, after user
+/// information up to the first `@` if there is one, in which a password follows the first `:`. The path follows the
+/// slashes after the host. Each part but the scheme is decoded, which keeps a part's escapes before its first `:`, so
+/// that a newline escaped there goes unnoticed.
+fn has_host_and_no_newline(url: &[u8]) -> bool {
+    let Some(scheme_end) = url.find(b"://").filter(|&scheme_end| scheme_end > 0) else {
+        return false;
+    };
+    let rest = &url[scheme_end + 3..];
+    let host_end = rest
+        .iter()
+        .position(|c| matches!(c, b'/' | b'?' | b'#'))
+        .unwrap_or(rest.len());
+    let (user_info, host) = match rest.find_byte(b'@').filter(|&at| at < host_end) {
+        Some(at) => (Some(&rest[..at]), &rest[at + 1..host_end]),
+        None => (None, &rest[..host_end]),
+    };
+    let path = &rest[host_end..];
+    let path = &path[path.iter().take_while(|&&c| c == b'/').count()..];
+    let mut parts = vec![host, path];
+    if let Some(user_info) = user_info {
+        parts.extend(user_info.splitn(2, |&c| c == b':'));
+    }
+    !host.is_empty()
+        && !url[..scheme_end].contains(&b'\n')
+        && parts.iter().all(|part| !gix_url::decode(part).contains(&b'\n'))
 }
 
 fn starts_with_dot_slash(path: &[u8]) -> bool {

@@ -2,7 +2,8 @@
 set -eu -o pipefail
 
 # Objects with the problems that Git's object checks find, and Git's verdicts on them, which depend on the platform
-# Git runs on and on its version (the tests expect Git 2.55 or later):
+# Git runs on and on its version (the tests expect Git 2.43, or Git 2.55 or later, which decide a few of them
+# differently):
 #
 # * `objects.git` holds the objects that Git can parse, listed in `objects.list` as `<id> <type> <case>` lines.
 #   `fsck.err` and `fsck-strict.err` are what `git fsck` and `git fsck --strict` print about them.
@@ -11,7 +12,8 @@ set -eu -o pipefail
 #   `<case>.err` and `<case>.exit` are what it printed and its exit code.
 # * `index-pack/<case>/objects` lists objects of `objects.git` that `git index-pack --fsck-objects` checks in a pack
 #   in this order, with the options in `options` and, if `threshold` exists, blobs larger than its number of bytes
-#   read as large blobs. `stdout`, `stderr` and `exit` are what it printed and its exit code.
+#   read as large blobs. `stdout`, `stderr` and `exit` are what it printed and its exit code. Git takes such options
+#   since Git 2.44.
 
 git init -q --bare objects.git
 case $(git -C objects.git rev-parse --show-object-format) in
@@ -190,6 +192,11 @@ tag_case signed-sha256 parses 'object %s\ntype commit\ntag v1\ntagger %s\ngpgsig
 tag_case extra-header parses 'object %s\ntype commit\ntag v1\ntagger %s\nx-header a\n\nmessage\n' "$missing_commit" "$ident"
 tag_case signed-with-extra-header parses 'object %s\ntype commit\ntag v1\ntagger %s\ngpgsig a\n b\nx-header a\n\nmessage\n' \
   "$missing_commit" "$ident"
+# Signed tags with a problem in their `tagger` line, which pass with Git 2.43, as their signature is an extra header.
+tag_case bad-tagger-signed parses 'object %s\ntype commit\ntag v1\ntagger %s\ngpgsig -----BEGIN PGP SIGNATURE-----\n abc\n -----END PGP SIGNATURE-----\n\nmessage\n' \
+  "$missing_commit" 'A U Thor <author@example.com> 1112911993x -0700'
+tag_case bad-tagger-signed-without-message parses 'object %s\ntype commit\ntag v1\ntagger %s\ngpgsig-sha256 a\n b\n' \
+  "$missing_commit" 'A U Thor <author@example.com> 1112911993x -0700'
 tag_case bad-tagger-and-extra-header parses 'object %s\ntype commit\ntag v1\ntagger %s\nx-header a\n\nmessage\n' \
   "$missing_commit" 'A U Thor <author@example.com> 1112911993x -0700'
 tag_case missing-tagger-and-extra-header parses 'object %s\ntype commit\ntag v1\nx-header a\n\nmessage\n' "$missing_commit"
@@ -354,6 +361,23 @@ gitmodules continued-line '[submodule "a"]\n\turl = -a\\\nb\n'
 gitmodules unknown-escape '[submodule "../a"]\n\turl = a\\qb\n'
 gitmodules unclosed-quote '[submodule "a"]\n\turl = "-a\n'
 
+# `.gitmodules` URLs for Git's HTTP transport, which Git 2.43 splits into parts and later Git normalizes, so that
+# they may decide differently.
+gitmodules url-transport-prefix-without-scheme '[submodule "a"]\n\turl = https::example.com/a\n'
+gitmodules url-transport-prefix-blank-in-scheme '[submodule "a"]\n\turl = http::a b://example.com/a\n'
+gitmodules url-transport-prefix-newline-in-scheme '[submodule "a"]\n\turl = http::a\\nb://example.com/a\n'
+gitmodules url-https-port-without-host '[submodule "a"]\n\turl = https://:443/a\n'
+gitmodules url-https-empty-user '[submodule "a"]\n\turl = https://@example.com/a\n'
+gitmodules url-https-user-without-host '[submodule "a"]\n\turl = https://user@/a\n'
+gitmodules url-https-two-at-signs '[submodule "a"]\n\turl = https://user@example.com@example.org/a\n'
+gitmodules url-https-newline-in-host '[submodule "a"]\n\turl = https://exa%0ample.com/a\n'
+gitmodules url-https-newline-in-host-before-port '[submodule "a"]\n\turl = https://exa%0ample.com:443/a\n'
+gitmodules url-https-newline-in-password '[submodule "a"]\n\turl = https://user:pass%0a@example.com/a\n'
+gitmodules url-https-newline-in-password-before-colon '[submodule "a"]\n\turl = https://user:pa%0a:ss@example.com/a\n'
+gitmodules url-https-newline-in-path-before-colon '[submodule "a"]\n\turl = https://example.com/a%0a:b\n'
+gitmodules url-https-newline-in-query '[submodule "a"]\n\turl = https://example.com?a%0a\n'
+gitmodules url-https-escaped-nul-as-host '[submodule "a"]\n\turl = https://%00/a\n'
+
 # Names that file systems may take for `.gitmodules`, each naming a blob of its own.
 gitmodules_named() {
   named_blob "gitmodules-named-$1" "$2" "[submodule \"../$1\"]\\n\\tpath = a\\n"
@@ -452,7 +476,9 @@ pack_case stops-at-first-failure - '' blob tree-dot tree-dotdot
 pack_case many-findings - '' tree-many-findings
 pack_case commit - '' commit-missing-author
 pack_case tagger-failure-passes-with-extra-header - '' tag-bad-tagger-and-extra-header
+pack_case tagger-failure-with-signature - '' tag-bad-tagger-signed
 pack_case extra-header-as-error - 'extraHeaderEntry=error' tag-extra-header
+pack_case signature-as-extra-header - 'extraHeaderEntry=error' tag-signed
 pack_case ignored - 'hasDot=ignore' tree-dot
 pack_case warned - 'hasDot=warn' tree-dot
 pack_case info-as-error - 'badFilemode=error' tree-bad-mode

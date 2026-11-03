@@ -8,20 +8,22 @@ use std::{
 };
 
 use bstr::{BString, ByteSlice};
-use gix_fsck::object::{Checker, Level, MessageId, Options, Outcome, Report, Severity};
+use gix_fsck::object::{Checker, GitVersion, Level, MessageId, Options, Outcome, Report, Severity};
 use gix_hash::ObjectId;
 use gix_object::{Find, Kind};
 use gix_testtools::TestResult;
 
-/// The directory with the objects and Git's verdicts on them, or `None` if the host's Git is older than Git 2.55, whose
-/// checks these follow and which earlier versions make differently or don't make at all.
-fn fixture() -> TestResult<Option<PathBuf>> {
-    if gix_testtools::should_skip_as_git_version_is_smaller_than(2, 55, 0) {
-        return Ok(None);
-    }
-    Ok(Some(gix_testtools::scripted_fixture_read_only(
-        "make_object_checks.sh",
-    )?))
+/// The directory with the objects and Git's verdicts on them, and the release of Git whose decisions these are, or
+/// `None` if the Git of the fixture is neither Git 2.43 nor Git 2.55 or later, as the releases in between decide as
+/// one or the other depending on the object. Git 2.55 decides as Git 2.56.
+fn fixture() -> TestResult<Option<(PathBuf, GitVersion)>> {
+    let git_version = match *gix_testtools::GIT_BASH_VERSION {
+        (2, 43, _) => GitVersion::V2_43,
+        version if version >= (2, 55, 0) => GitVersion::V2_56,
+        _ => return Ok(None),
+    };
+    let dir = gix_testtools::scripted_fixture_read_only("make_object_checks.sh")?;
+    Ok(Some((dir, git_version)))
 }
 
 /// The objects of `objects.git` in the order of `objects.list`, each once, and the cases they belong to.
@@ -91,14 +93,16 @@ impl Find for Pack {
     }
 }
 
-/// A report as `git fsck` prints it.
+/// A report as `git fsck` prints it, up to a newline in its message, which ends the line that
+/// [`parse_fsck_reports()`] reads.
 fn fsck_line(report: &Report) -> BString {
     let level = match report.level {
         Level::Error => "error",
         Level::Warning => "warning",
     };
     let mut line = BString::from(format!("{level} in {} {}: {}: ", report.kind, report.object, report.id));
-    line.extend_from_slice(&report.message);
+    let message = &report.message;
+    line.extend_from_slice(&message[..message.find_byte(b'\n').unwrap_or(message.len())]);
     line
 }
 
@@ -148,10 +152,11 @@ fn fsck_reports(objects: &Objects, options: Options) -> TestResult<BTreeMap<Obje
     Ok(reports)
 }
 
-fn assert_fsck_reports_match(file: &str, options: Options) -> TestResult {
-    let Some(dir) = fixture()? else {
+fn assert_fsck_reports_match(file: &str, mut options: Options) -> TestResult {
+    let Some((dir, git_version)) = fixture()? else {
         return Ok(());
     };
+    options.set_git_version(git_version);
     let objects = Objects::at(&dir)?;
     let expected = parse_fsck_reports(&std::fs::read(dir.join(file))?)?;
     assert!(
@@ -232,12 +237,13 @@ impl Verdict {
     }
 }
 
-/// Check the objects that `dir/objects` lists in a pack as `git index-pack --fsck-objects=<dir/options>` does: in
-/// strict mode, with blobs larger than the number of bytes in `dir/threshold` read as large blobs, which it checks
-/// after the other objects.
-fn index_pack(dir: &Path, objects: &Objects) -> TestResult<Verdict> {
+/// Check the objects that `dir/objects` lists in a pack as `git index-pack --fsck-objects=<dir/options>` of
+/// `git_version` does: in strict mode, with blobs larger than the number of bytes in `dir/threshold` read as large
+/// blobs, which it checks after the other objects.
+fn index_pack(dir: &Path, objects: &Objects, git_version: GitVersion) -> TestResult<Verdict> {
     let mut verdict = Verdict::success();
     let mut options = Options::strict();
+    options.set_git_version(git_version);
     if let Err(message) = set_options(&mut options, &std::fs::read(dir.join("options"))?, dir) {
         return Ok(verdict.die(&message));
     }
@@ -343,7 +349,7 @@ fn set_options(options: &mut Options, values: &[u8], dir: &Path) -> Result<(), B
 
 #[test]
 fn index_pack_verdicts_are_those_of_git() -> TestResult {
-    let Some(dir) = fixture()? else {
+    let Some((dir, git_version)) = fixture()? else {
         return Ok(());
     };
     let objects = Objects::at(&dir)?;
@@ -352,8 +358,14 @@ fn index_pack_verdicts_are_those_of_git() -> TestResult {
         .collect::<Result<Vec<_>, _>>()?;
     cases.sort();
     assert!(cases.len() > 50, "there are many packs, not {}", cases.len());
+    let mut compared = 0;
     let mut mismatches = Vec::new();
     for case in &cases {
+        // Git 2.43's `git index-pack --fsck-objects` takes no options, which Git 2.44 added.
+        if git_version == GitVersion::V2_43 && !std::fs::read(case.join("options"))?.is_empty() {
+            continue;
+        }
+        compared += 1;
         let stdout: Vec<u8> = std::fs::read(case.join("stdout"))?
             .lines_with_terminator()
             .filter(|line| !line.starts_with(b"pack\t"))
@@ -365,7 +377,7 @@ fn index_pack_verdicts_are_those_of_git() -> TestResult {
             stderr: std::fs::read(case.join("stderr"))?.into(),
             exit: std::fs::read_to_string(case.join("exit"))?.trim().parse()?,
         };
-        let actual = index_pack(case, &objects)?;
+        let actual = index_pack(case, &objects, git_version)?;
         if actual != expected {
             mismatches.push(format!(
                 "{}:\n  Git: {expected:?}\n  gix: {actual:?}",
@@ -373,6 +385,7 @@ fn index_pack_verdicts_are_those_of_git() -> TestResult {
             ));
         }
     }
+    assert!(compared > 25, "many packs are compared, not {compared}");
     assert!(
         mismatches.is_empty(),
         "{} packs with other verdicts than Git's:\n{}",
@@ -382,11 +395,13 @@ fn index_pack_verdicts_are_those_of_git() -> TestResult {
     Ok(())
 }
 
-/// Check `data` as `git hash-object -t <kind>` does before writing it: in strict mode, with a callback that prints each
-/// report as an error and fails the object, as if each check with the default severity `info` reported errors.
-fn hash_object(kind: Kind, data: &[u8]) -> TestResult<Verdict> {
+/// Check `data` as `git hash-object -t <kind>` of `git_version` does before writing it: in strict mode, with a
+/// callback that prints each report as an error and fails the object, as if each check with the default severity
+/// `info` reported errors.
+fn hash_object(kind: Kind, data: &[u8], git_version: GitVersion) -> TestResult<Verdict> {
     let object_hash = gix_testtools::object_hash();
     let mut options = Options::strict();
+    options.set_git_version(git_version);
     for &id in MessageId::ALL {
         if id.default_severity() == Severity::Info {
             options.set_severity(id, Severity::Error)?;
@@ -408,7 +423,7 @@ fn hash_object(kind: Kind, data: &[u8]) -> TestResult<Verdict> {
 
 #[test]
 fn hash_object_verdicts_are_those_of_git() -> TestResult {
-    let Some(dir) = fixture()? else {
+    let Some((dir, git_version)) = fixture()? else {
         return Ok(());
     };
     let dir = dir.join("hash-object");
@@ -431,7 +446,7 @@ fn hash_object_verdicts_are_those_of_git() -> TestResult {
             stderr: std::fs::read(path.with_extension("err"))?.into(),
             exit: std::fs::read_to_string(path.with_extension("exit"))?.trim().parse()?,
         };
-        let actual = hash_object(*kind, &std::fs::read(path)?)?;
+        let actual = hash_object(*kind, &std::fs::read(path)?, git_version)?;
         if actual != expected {
             mismatches.push(format!(
                 "{}:\n  Git: {expected:?}\n  gix: {actual:?}",
@@ -496,5 +511,59 @@ fn blobs_named_by_trees_stay_queued_until_they_are_checked() -> TestResult {
     );
     assert!(outcome.failed);
     assert!(!checker.has_queued_checks(), "finish() empties the queues");
+    Ok(())
+}
+
+/// Some of the decisions in which Git 2.43 and Git 2.56 differ, checked for both on any host, while the fixture holds
+/// the decisions of the host's Git.
+#[test]
+fn git_2_43_refuses_fewer_submodule_urls_and_signed_tags() -> TestResult {
+    let object_hash = gix_testtools::object_hash();
+    let fake_id = |digit: u8| ObjectId::from_hex(&vec![digit; object_hash.len_in_hex()]);
+    let (tree, gitmodules, tag, commit) = (fake_id(b'1')?, fake_id(b'2')?, fake_id(b'3')?, fake_id(b'4')?);
+    let mut tree_data = b"100644 .gitmodules\0".to_vec();
+    tree_data.extend_from_slice(gitmodules.as_slice());
+    let tag_data = format!(
+        "object {commit}\ntype commit\ntag v1\ntagger A U Thor <author@example.com> 1112911993x -0700\ngpgsig a\n b\n\nmessage\n"
+    );
+    // Each URL with whether Git 2.43 and Git 2.56 refuse it.
+    let urls = [
+        ("https://example.com/a", false, false),
+        ("https://example.com:0/a", false, true),
+        ("https://:443/a", false, true),
+        ("https://user:pa%0a:ss@example.com/a", false, true),
+        ("https://user:pass%0a@example.com/a", true, true),
+        ("https::example.com/a", true, true),
+    ];
+    for git_version in [GitVersion::V2_43, GitVersion::V2_56] {
+        let mut options = Options::strict();
+        options.set_git_version(git_version);
+        for (url, refused_by_2_43, refused_by_2_55) in urls {
+            let mut checker = Checker::new(options.clone(), object_hash);
+            assert!(!checker.check(&tree, Kind::Tree, &tree_data).failed, "the tree passes");
+            let gitmodules_data = format!("[submodule \"a\"]\n\turl = {url}\n");
+            let outcome = checker.check(&gitmodules, Kind::Blob, gitmodules_data.as_bytes());
+            let refused = if git_version == GitVersion::V2_43 {
+                refused_by_2_43
+            } else {
+                refused_by_2_55
+            };
+            assert_eq!(
+                outcome.failed, refused,
+                "{git_version:?} decides on the submodule URL {url} as that release of Git does"
+            );
+        }
+        let outcome = Checker::new(options, object_hash).check(&tag, Kind::Tag, tag_data.as_bytes());
+        assert_eq!(
+            outcome.reports.first().map(|report| report.id),
+            Some(MessageId::BadDate),
+            "both report the date of the tagger"
+        );
+        assert_eq!(
+            outcome.failed,
+            git_version == GitVersion::V2_56,
+            "Git 2.43 takes the signature for an extra header, whose ignored finding passes the tag"
+        );
+    }
     Ok(())
 }

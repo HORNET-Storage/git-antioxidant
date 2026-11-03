@@ -43,8 +43,33 @@ impl Severity {
     }
 }
 
+/// The release of Git whose decisions the checks make where Git changed them between Git 2.43 and Git 2.56.
+///
+/// Otherwise, both releases make the same decisions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GitVersion {
+    /// Git 2.43, the release that Ubuntu 24.04 ships:
+    ///
+    /// * A submodule URL that Git's HTTP and FTP transport would receive needs a scheme followed by `://`, a host, and
+    ///   no newline in any of its parts once decoded, where `credential_from_url_gently()` splits it into parts.
+    ///   Later Git refuses any URL that it can't normalize, such as one with a port of `0` or an escape that isn't
+    ///   one.
+    /// * A signature after the `tagger` line of a tag is one of the headers that
+    ///   [`ExtraHeaderEntry`](MessageId::ExtraHeaderEntry) reports. As that finding is ignored by default, and
+    ///   takes the place of a finding about the `tagger` line, a signed tag passes even if its `tagger` line fails.
+    ///   Later Git skips the signature, so that such a tag fails.
+    ///
+    /// Unlike Git 2.43, checks that it doesn't know yet, such as [`BadGpgsig`](MessageId::BadGpgsig), can still be
+    /// configured.
+    V2_43,
+    /// Git 2.56, whose decisions the checks make by default. Git 2.55 makes the same decisions.
+    #[default]
+    V2_56,
+}
+
 /// What the object checks report and which objects they skip, configured as `git fsck` and the transfer of objects
-/// with `transfer.fsckObjects` configure them.
+/// with `transfer.fsckObjects` configure them, and the release of Git whose decisions they make.
 ///
 /// Git's `git fsck` checks with the [default](Options::default()) options, while `git index-pack`, and thereby
 /// fetches and pushes that check objects, check in [strict](Options::strict()) mode.
@@ -54,16 +79,19 @@ pub struct Options {
     severities: [Option<Severity>; COUNT],
     skip: gix_hashtable::HashSet<ObjectId>,
     max_path_component_len: i64,
+    git_version: GitVersion,
 }
 
 impl Default for Options {
-    /// Options in which each check has its default severity, and tree entries may have names of up to 4096 bytes.
+    /// Options in which each check has its default severity, tree entries may have names of up to 4096 bytes, and
+    /// decisions are those of [Git 2.56](GitVersion::V2_56).
     fn default() -> Self {
         Options {
             strict: false,
             severities: [None; COUNT],
             skip: Default::default(),
             max_path_component_len: 4096,
+            git_version: GitVersion::default(),
         }
     }
 }
@@ -194,6 +222,17 @@ impl Options {
     /// Whether nothing is reported about the object `id`.
     pub fn is_skipped(&self, id: &oid) -> bool {
         self.skip.contains(id)
+    }
+
+    /// The release of Git whose decisions the checks make where Git changed them.
+    pub fn git_version(&self) -> GitVersion {
+        self.git_version
+    }
+
+    /// Make the decisions of `version` where Git changed them.
+    pub fn set_git_version(&mut self, version: GitVersion) -> &mut Self {
+        self.git_version = version;
+        self
     }
 }
 
