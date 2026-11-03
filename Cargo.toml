@@ -296,6 +296,7 @@ members = [
     "gix-revwalk",
     "gix-fsck",
     "gix-bundle",
+    "gix-size-proof",
     "gix-hook",
     "tests/tools",
     "tests/it",

@@ -1,0 +1,29 @@
+lints.workspace = true
+
+[package]
+name = "gix-size-proof"
+version = "0.0.0"
+repository = "https://github.com/HORNET-Storage/git-antioxidant"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "A crate of git-antioxidant to prove the sizes of objects from their SHA-1 hashes, and to cap their downloads"
+authors = ["Colby Serpa"]
+edition = "2024"
+include = ["/src/**/*", "/LICENSE-*"]
+rust-version = "1.88"
+
+[lib]
+doctest = false
+
+[dependencies]
+gix-error = { version = "^0.5.2", path = "../gix-error" }
+gix-hash = { version = "^0.28.1", path = "../gix-hash", features = ["sha1"] }
+gix-object = { version = "^0.66.1", path = "../gix-object" }
+
+# Only its compression function, to check size proofs. Object ids are hashed with collision detection by `gix-hash`.
+sha1 = { version = "0.11.0", default-features = false }
+
+[dev-dependencies]
+gix-hash = { path = "../gix-hash", features = ["sha1", "sha256"] }
+gix-testtools = { path = "../tests/tools" }
+gix-zlib = { path = "../gix-zlib" }
