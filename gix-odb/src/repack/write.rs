@@ -23,8 +23,8 @@ const ENTRIES_PER_CHUNK: usize = 256;
 /// The amount of compressed data after which entries are passed to the pack writer.
 const BYTES_PER_CHUNK: usize = 1024 * 1024;
 
-/// Write the objects of `plan` into a new pack of the object database in `objects_dir`, and move it into the pack
-/// directory once its index lists exactly these objects.
+/// Write the objects of `plan` into a new pack in a directory inside the pack directory of the object database in
+/// `objects_dir`, where readers don't look for packs, and check that its index lists exactly these objects.
 pub(crate) fn write(
     objects_dir: &Path,
     object_hash: gix_hash::Kind,
@@ -32,7 +32,7 @@ pub(crate) fn write(
     progress: &mut dyn DynNestedProgress,
     should_interrupt: &AtomicBool,
     options: &Options,
-) -> Result<Written> {
+) -> Result<Staged> {
     let pack_dir = objects_dir.join("pack");
     match std::fs::create_dir(&pack_dir) {
         Ok(()) => {}
@@ -98,12 +98,38 @@ pub(crate) fn write(
         bail!(message("The indexer of the new pack wrote no pack"));
     };
     verify(&index_path, object_hash, plan)?;
-    let (index_path, data_path) = move_into(&pack_dir, &index_path, &data_path)?;
-    Ok(Written {
+    Ok(Staged {
+        staging,
+        pack_dir,
         index_path,
         data_path,
         num_objects: plan.objects.len() as u32,
     })
+}
+
+/// A new pack whose index lists exactly the objects of its plan, in a directory where readers don't look for packs.
+pub(crate) struct Staged {
+    /// The directory that holds the pack, which is removed with whatever remains in it once it is dropped.
+    staging: Staging,
+    /// The pack directory that the pack goes into.
+    pack_dir: PathBuf,
+    index_path: PathBuf,
+    data_path: PathBuf,
+    num_objects: u32,
+}
+
+impl Staged {
+    /// Move the pack into the pack directory, as a promisor pack if `promisor` is set, and return where it is.
+    pub(crate) fn install(self, promisor: bool) -> Result<Written> {
+        let (index_path, data_path) = move_into(&self.pack_dir, &self.index_path, &self.data_path, promisor)?;
+        // The directory is empty now, unless the same pack was present already.
+        drop(self.staging);
+        Ok(Written {
+            index_path,
+            data_path,
+            num_objects: self.num_objects,
+        })
+    }
 }
 
 /// Check that the index of the new pack lists exactly the objects of `plan`, with the ids that the indexer computed from
@@ -124,14 +150,24 @@ fn verify(index_path: &Path, object_hash: gix_hash::Kind, plan: &Plan) -> Result
 }
 
 /// Move the pack at `data_path` with its index at `index_path` into `pack_dir`, the index last so that readers see the
-/// pack only once it is complete, unless the same pack is present already. Return the new paths of the index and the
-/// data.
-fn move_into(pack_dir: &Path, index_path: &Path, data_path: &Path) -> Result<(PathBuf, PathBuf)> {
+/// pack only once it is complete, unless the same pack is present already. A `promisor` pack gets an empty `.promisor`
+/// file before its index, as git creates one before it installs the index, so that readers take it for a promisor pack
+/// from the start. Return the new paths of the index and the data.
+fn move_into(pack_dir: &Path, index_path: &Path, data_path: &Path, promisor: bool) -> Result<(PathBuf, PathBuf)> {
     let target_data = pack_dir.join(data_path.file_name().expect("a written pack has a file name"));
     let target_index = target_data.with_extension("idx");
     if !target_data.is_file() {
         std::fs::rename(data_path, &target_data)
             .or_raise(|| message("Could not move the new pack into the pack directory"))?;
+    }
+    let target_promisor = target_data.with_extension("promisor");
+    if promisor && !target_promisor.is_file() {
+        std::fs::File::create(&target_promisor).or_raise(|| {
+            message!(
+                "Could not mark the new pack as a promisor pack with {}",
+                target_promisor.display()
+            )
+        })?;
     }
     if !target_index.is_file() {
         std::fs::rename(index_path, &target_index)

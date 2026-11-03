@@ -163,12 +163,12 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Select the objects of the `combined` packs and the loose objects of the object database in `objects_dir` that
-    /// neither the `retained` nor the `kept` packs hold, as `git pack-objects --stdin-packs --unpacked` does with
-    /// `--honor-pack-keep` if the `combined` packs are its included and the `retained` packs its excluded packs. Plan
-    /// the deltas of the new pack as it does: copy deltas in chains of at most [`Options::delta_depth`] deltas, and
-    /// search deltas for the other objects with the name hashes of its walk through the history of the combined packs
-    /// and the loose commits.
+    /// Select the objects of the `combined` packs and, if `unpacked`, the loose objects of the object database in
+    /// `objects_dir` that neither the `retained` nor the `kept` packs hold, as `git pack-objects --stdin-packs` does with
+    /// `--honor-pack-keep`, and with `--unpacked` if `unpacked`, if the `combined` packs are its included and the
+    /// `retained` packs its excluded packs. Plan the deltas of the new pack as it does: copy deltas in chains of at most
+    /// [`Options::delta_depth`] deltas, and search deltas for the other objects with the name hashes of its walk through
+    /// the history of the combined packs and, if `unpacked`, of the loose commits.
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn new(
         objects_dir: &Path,
@@ -176,6 +176,7 @@ impl Plan {
         combined: &[&Pack],
         retained: &[&Pack],
         kept: &[&Pack],
+        unpacked: bool,
         options: &Options,
         progress: &mut dyn DynNestedProgress,
         should_interrupt: &AtomicBool,
@@ -253,7 +254,12 @@ impl Plan {
         let store = crate::loose::Store::at(objects_dir, object_hash);
         let mut skipped_loose_objects = Vec::new();
         let mut buf = Vec::new();
-        for (count, id) in loose::list(objects_dir, object_hash)?.into_iter().enumerate() {
+        let loose_ids = if unpacked {
+            loose::list(objects_dir, object_hash)?
+        } else {
+            Vec::new()
+        };
+        for (count, id) in loose_ids.into_iter().enumerate() {
             check_interrupt(count, should_interrupt)?;
             if selection.contains(&id) || is_excluded(&id) {
                 // Like git, start the walk at every loose commit, even one that a pack holds.

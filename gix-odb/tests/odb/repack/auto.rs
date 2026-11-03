@@ -1,7 +1,7 @@
 //! Whether a repack is needed is decided as the auto condition of the `geometric-repack` task of `git maintenance`
 //! decides whether the task runs.
 
-use gix_odb::repack::{needs_repack, too_many_loose_objects};
+use gix_odb::repack::{Survey, needs_repack, too_many_loose_objects};
 use gix_testtools::TestResult;
 
 use super::fixture;
@@ -48,6 +48,23 @@ fn split_factors_below_2_combine_no_packs() -> TestResult {
             "with a split factor of {split_factor}, no pack is combined, and no object is loose"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn promisor_packs_alone_need_no_repack() -> TestResult {
+    let dir = fixture()?;
+    let objects_dir = dir.join("promisors").join(".git").join("objects");
+    let object_hash = gix_testtools::object_hash();
+    assert_eq!(
+        Survey::at(&objects_dir, object_hash)?.promisor_split(2),
+        2,
+        "a repack would combine the two promisor packs"
+    );
+    assert!(
+        !needs_repack(&objects_dir, object_hash, 2, 1_000_000)?,
+        "like git maintenance, which skips the case, the auto condition leaves out promisor packs, and no object is loose"
+    );
     Ok(())
 }
 

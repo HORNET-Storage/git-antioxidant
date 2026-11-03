@@ -1,25 +1,44 @@
 //! Where [`gix_odb::repack::repack()`] deviates from git, as the module's documentation describes.
 
+use std::collections::BTreeSet;
+
+use gix_odb::repack::{Options, Survey};
 use gix_testtools::TestResult;
 
-use super::repack;
+use super::{Case, file_name, repack};
 
 #[test]
-fn promisor_packs_are_not_combined() -> TestResult {
-    let repacked = repack("promisors")?;
-    let case = &repacked.case;
+fn no_promisor_pack_without_objects_is_written() -> TestResult {
+    let case = Case::writable("promisors")?;
+    let survey = Survey::at(&case.objects_dir(), gix_testtools::object_hash())?;
+    let geometric: Vec<_> = survey.geometric().collect();
+    let [other] = geometric.as_slice() else {
+        return Err("the case has one pack that isn't a promisor pack".into());
+    };
+    // Then the kept pack holds the blobs of both promisor packs, and git writes a promisor pack without objects.
+    std::fs::write(other.index_path.with_extension("keep"), b"")?;
+    let objects_before = case.objects()?;
+
+    let outcome = case.repack(Options::default())?;
+
+    assert_eq!(case.objects()?, objects_before, "every object remains");
+    case.git(["fsck", "--full", "--no-dangling"])?;
     assert_eq!(
-        case.record("packs-after")?.len(),
-        2,
-        "git combined the two promisor packs into one"
+        (outcome.pack, outcome.promisor_pack),
+        (None, None),
+        "no pack was written"
+    );
+    let promisor_packs: Vec<_> = survey.promisors().map(|pack| pack.index_path.clone()).collect();
+    assert_eq!(promisor_packs.len(), 2, "the case has two promisor packs");
+    assert_eq!(
+        outcome.removed_packs, promisor_packs,
+        "the promisor packs were combined and removed nevertheless, as git removes them"
     );
     assert_eq!(
-        case.record("new-objects")?.len(),
-        2,
-        "the pack that git wrote holds the objects of both promisor packs"
+        case.packs()?,
+        BTreeSet::from([file_name(&other.index_path)?]),
+        "only the kept pack remains"
     );
-    assert_eq!(case.packs()?, repacked.packs_before, "here, every pack remains");
-    assert_eq!(repacked.outcome.pack, None, "no pack was written");
     Ok(())
 }
 

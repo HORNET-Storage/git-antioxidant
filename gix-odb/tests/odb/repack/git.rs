@@ -152,6 +152,10 @@ fn objects_that_a_promisor_pack_holds_as_well_are_copied() -> TestResult {
         Some(6),
         "the new pack holds the objects of both combined packs, also the one that the promisor pack holds"
     );
+    assert_eq!(
+        repacked.outcome.promisor_pack, None,
+        "a single promisor pack forms a progression of its own"
+    );
     let packs_after = repacked.case.packs()?;
     let mut promisor_packs = repacked
         .survey_before
@@ -166,6 +170,49 @@ fn objects_that_a_promisor_pack_holds_as_well_are_copied() -> TestResult {
             "the promisor pack remains"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn promisor_packs_are_combined_into_a_promisor_pack() -> TestResult {
+    let Repacked {
+        case,
+        outcome,
+        survey_before,
+        ..
+    } = agrees_with_git("promisors")?;
+    assert_eq!(
+        outcome.pack, None,
+        "the only other pack forms a progression of its own, and no object is loose"
+    );
+    assert_eq!(
+        outcome.promisor_pack.as_ref().map(|pack| pack.num_objects),
+        Some(2),
+        "the new promisor pack holds the blobs of both promisor packs, although the other pack holds them as well"
+    );
+    let promisor_packs: Vec<_> = survey_before.promisors().map(|pack| pack.index_path.clone()).collect();
+    assert_eq!(promisor_packs.len(), 2, "the case has two promisor packs");
+    assert_eq!(
+        outcome.removed_packs, promisor_packs,
+        "both promisor packs were combined and removed"
+    );
+    assert_eq!(
+        file_names(&outcome.retained_packs)?,
+        file_names(
+            &survey_before
+                .geometric()
+                .map(|pack| pack.index_path.clone())
+                .collect::<Vec<_>>()
+        )?,
+        "the other pack remains"
+    );
+
+    let again = case.repack(Options::default())?;
+    assert_eq!(
+        (again.pack, again.promisor_pack, again.removed_packs.len()),
+        (None, None, 0),
+        "a second repack changes nothing"
+    );
     Ok(())
 }
 

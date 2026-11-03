@@ -294,8 +294,8 @@ struct Repacked {
 }
 
 /// Repack a copy of the case `name` with the defaults of `git maintenance`, and check what holds after every repack: every
-/// object remains, `git fsck` accepts the object database, the directory of the new pack is gone, and the outcome reports
-/// the pack that was written and the packs and loose objects that were removed.
+/// object remains, `git fsck` accepts the object database, the directories of the new packs are gone, and the outcome
+/// reports the packs that were written and the packs and loose objects that were removed.
 fn repack(name: &'static str) -> TestResult<Repacked> {
     let case = Case::writable(name)?;
     let object_hash = gix_testtools::object_hash();
@@ -326,42 +326,44 @@ fn repack(name: &'static str) -> TestResult<Repacked> {
         "{name}: the retained packs remain: {retained:?}"
     );
     let added: BTreeSet<String> = packs_after.difference(&packs_before).cloned().collect();
-    match &outcome.pack {
-        Some(pack) => {
-            assert_eq!(
-                pack.index_path.parent(),
-                Some(case.pack_dir().as_path()),
-                "{name}: the new pack is in the pack directory"
-            );
-            assert_eq!(
-                pack.data_path,
-                pack.index_path.with_extension("pack"),
-                "{name}: the data of the new pack is beside its index"
-            );
-            assert!(pack.data_path.is_file(), "{name}: the data of the new pack exists");
-            assert!(
-                !pack.index_path.with_extension("keep").exists(),
-                "{name}: the new pack isn't kept"
-            );
-            assert_eq!(
-                gix_pack::index::File::at(&pack.index_path, object_hash)?.num_objects(),
-                pack.num_objects,
-                "{name}: the new pack holds the reported amount of objects"
-            );
-            let pack_name = file_name(&pack.index_path)?;
-            assert!(packs_after.contains(&pack_name), "{name}: the new pack remains");
-            let expected_added = if packs_before.contains(&pack_name) {
-                BTreeSet::new()
-            } else {
-                BTreeSet::from([pack_name])
-            };
-            assert_eq!(
-                added, expected_added,
-                "{name}: the new pack was added, unless a pack of its name was there already"
-            );
+    let mut expected_added = BTreeSet::new();
+    for (pack, promisor) in [(&outcome.pack, false), (&outcome.promisor_pack, true)] {
+        let Some(pack) = pack else { continue };
+        assert_eq!(
+            pack.index_path.parent(),
+            Some(case.pack_dir().as_path()),
+            "{name}: the new pack is in the pack directory"
+        );
+        assert_eq!(
+            pack.data_path,
+            pack.index_path.with_extension("pack"),
+            "{name}: the data of the new pack is beside its index"
+        );
+        assert!(pack.data_path.is_file(), "{name}: the data of the new pack exists");
+        assert!(
+            !pack.index_path.with_extension("keep").exists(),
+            "{name}: the new pack isn't kept"
+        );
+        assert_eq!(
+            pack.index_path.with_extension("promisor").is_file(),
+            promisor,
+            "{name}: a `.promisor` file marks the new promisor pack, and only it"
+        );
+        assert_eq!(
+            gix_pack::index::File::at(&pack.index_path, object_hash)?.num_objects(),
+            pack.num_objects,
+            "{name}: the new pack holds the reported amount of objects"
+        );
+        let pack_name = file_name(&pack.index_path)?;
+        assert!(packs_after.contains(&pack_name), "{name}: the new pack remains");
+        if !packs_before.contains(&pack_name) {
+            expected_added.insert(pack_name);
         }
-        None => assert_eq!(added, BTreeSet::new(), "{name}: no pack was added"),
     }
+    assert_eq!(
+        added, expected_added,
+        "{name}: the new packs were added, unless a pack of the same name was there already"
+    );
     let loose_after = case.loose()?;
     assert_eq!(
         outcome.removed_loose_objects,
@@ -392,8 +394,8 @@ fn repack(name: &'static str) -> TestResult<Repacked> {
 }
 
 impl Repacked {
-    /// Check that the same packs and loose objects remain as when git repacked the case, and that the pack that was added
-    /// holds the objects of the packs that git added.
+    /// Check that the same packs and loose objects remain as when git repacked the case, and that the packs that were
+    /// added hold the objects of the packs that git added.
     fn assert_packs_and_objects_as_git(&self) -> TestResult {
         let name = self.case.name;
         let packs_after = self.case.packs()?;
@@ -412,7 +414,7 @@ impl Repacked {
         assert_eq!(
             self.case.objects_of_packs(&added)?,
             self.case.record("new-objects")?,
-            "{name}: the added pack holds the objects of the packs that git added"
+            "{name}: the added packs hold the objects of the packs that git added"
         );
         assert_eq!(
             self.case.loose()?,

@@ -10,17 +10,21 @@ use crate::repack::{Pack, Written};
 /// The extensions of the files of a pack, its index first, in the order git's `unlink_pack_path()` removes them.
 const PACK_FILES: [&str; 7] = ["idx", "pack", "rev", "keep", "bitmap", "promisor", "mtimes"];
 
-/// Remove the `combined` packs from `pack_dir`, except one with the same name as the `written` pack, and return the
+/// Remove the `combined` packs from `pack_dir`, except those with the same name as a `written` pack, and return the
 /// paths of the indices of the removed packs.
 ///
 /// First the multi-pack-indices that refer to a removed pack are removed, as they would break readers that use them.
 /// Then each pack is removed with its index first, after which readers no longer find it. A pack whose index can't be
 /// removed keeps its data, so that it remains usable, and isn't reported.
-pub(crate) fn remove_packs(pack_dir: &Path, combined: &[&Pack], written: Option<&Written>) -> Result<Vec<PathBuf>> {
+pub(crate) fn remove_packs(pack_dir: &Path, combined: &[&Pack], written: &[&Written]) -> Result<Vec<PathBuf>> {
     let packs: Vec<&Pack> = combined
         .iter()
         .copied()
-        .filter(|pack| written.is_none_or(|written| written.index_path.file_name() != pack.index_path.file_name()))
+        .filter(|pack| {
+            written
+                .iter()
+                .all(|written| written.index_path.file_name() != pack.index_path.file_name())
+        })
         .collect();
     if packs.is_empty() {
         return Ok(Vec::new());

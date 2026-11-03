@@ -30,7 +30,8 @@ impl Pack {
         self.index_path.with_extension("pack")
     }
 
-    /// Whether it takes part in the geometric progression, which kept, promisor and cruft packs don't.
+    /// Whether it takes part in the geometric progression, which kept, promisor and cruft packs don't. Promisor packs form
+    /// [one of their own](Survey::promisors()).
     pub fn is_geometric(&self) -> bool {
         !(self.keep || self.promisor || self.cruft)
     }
@@ -111,6 +112,21 @@ impl Survey {
     /// combined before it. This is 0 if the packs form a geometric progression already, and never 1.
     pub fn split(&self, split_factor: u32) -> usize {
         let weights: Vec<u32> = self.geometric().map(|pack| pack.num_objects).collect();
+        split(&weights, split_factor)
+    }
+
+    /// The promisor packs that take part in a geometric progression of their own, from the one with the fewest objects:
+    /// those that aren't kept or cruft packs, as git's `pack_geometry_init()` collects them.
+    pub fn promisors(&self) -> impl Iterator<Item = &Pack> {
+        self.packs
+            .iter()
+            .filter(|pack| pack.promisor && !pack.keep && !pack.cruft)
+    }
+
+    /// The amount of the [promisor](Self::promisors()) packs with the fewest objects that [`repack()`](super::repack())
+    /// combines into a new promisor pack with `split_factor`, as for the other packs [`split()`](Self::split()) tells.
+    pub fn promisor_split(&self, split_factor: u32) -> usize {
+        let weights: Vec<u32> = self.promisors().map(|pack| pack.num_objects).collect();
         split(&weights, split_factor)
     }
 }
