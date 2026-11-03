@@ -28,6 +28,21 @@ fn blob_header() -> gix_object::Header {
     }
 }
 
+/// Another blob in the fixture's pack [`PACK`].
+fn other_blob_id() -> ObjectId {
+    hex_to_id("5791e657e9a0c22081f4f42b9d8ca5b3c536baf2")
+}
+
+/// Copy the fixture's pack [`PACK`] into `pack_dir`. Like Git, write the pack before its index, so that no reader finds
+/// an index without its pack.
+fn copy_pack(pack_dir: &Path) -> std::io::Result<()> {
+    for extension in ["pack", "idx"] {
+        let file_name = format!("{PACK}.{extension}");
+        std::fs::copy(fixture_path("objects/pack").join(&file_name), pack_dir.join(&file_name))?;
+    }
+    Ok(())
+}
+
 /// What a [`TestPromisor`] does when it's asked for objects.
 #[derive(Clone, Copy, Debug)]
 enum Behavior {
@@ -81,15 +96,7 @@ impl gix_odb::Promisor for TestPromisor {
             .push(ids.to_vec());
         match self.behavior {
             Behavior::AddPack => {
-                // Like Git, write the pack before its index, so that no reader finds an index without its pack.
-                for extension in ["pack", "idx"] {
-                    let file_name = format!("{PACK}.{extension}");
-                    std::fs::copy(
-                        fixture_path("objects/pack").join(&file_name),
-                        self.pack_dir.join(&file_name),
-                    )
-                    .or_raise(|| gix_error::message("The test pack could not be copied"))?;
-                }
+                copy_pack(&self.pack_dir).or_raise(|| gix_error::message("The test pack could not be copied"))?;
                 Ok(true)
             }
             Behavior::AddNothing => Ok(false),
@@ -340,6 +347,9 @@ fn a_failed_fetch_is_an_error_and_not_a_missing_object() -> gix_testtools::TestR
 
     let err = FindHeader::try_header(&store, &blob_id()).expect_err("header lookups pass it on too");
     assert!(!err.is_not_found(), "a failed fetch isn't a missing header either");
+
+    let err = Find::prefetch(&store, &[blob_id()]).expect_err("prefetches pass it on too");
+    assert_eq!(err.to_string(), "None of the sources could be reached");
     Ok(())
 }
 
@@ -359,6 +369,130 @@ fn a_missing_delta_base_is_not_fetched() -> gix_testtools::TestResult {
     assert!(
         promisor.requests().is_empty(),
         "a stored pack must hold every delta base it needs, so none is fetched"
+    );
+    Ok(())
+}
+
+#[test]
+fn prefetch_asks_once_for_the_objects_that_are_missing() -> gix_testtools::TestResult {
+    let dir = gix_testtools::tempfile::tempdir()?;
+    let promisor = TestPromisor::new(Behavior::AddPack, empty_pack_dir(dir.path())?);
+    let store = store_with(dir.path(), &promisor)?;
+    let present_blob_id = gix_object::Write::write_buf(&store, gix_object::Kind::Blob, b"present")?;
+
+    Find::prefetch(&store, &[blob_id(), present_blob_id, other_blob_id(), blob_id()])?;
+    assert_eq!(
+        promisor.requests(),
+        [vec![blob_id(), other_blob_id()]],
+        "one request for the missing objects, each once, in the order given"
+    );
+
+    let mut buf = Vec::new();
+    for id in [blob_id(), other_blob_id()] {
+        store.find(&id, &mut buf)?;
+    }
+    assert_eq!(
+        promisor.requests().len(),
+        1,
+        "the prefetched objects are read without asking again"
+    );
+    Ok(())
+}
+
+#[test]
+fn prefetch_looks_for_objects_stored_since_the_last_refresh_before_asking() -> gix_testtools::TestResult {
+    let dir = gix_testtools::tempfile::tempdir()?;
+    let pack_dir = empty_pack_dir(dir.path())?;
+    let promisor = TestPromisor::new(Behavior::AddPack, pack_dir.clone());
+    let store = store_with(dir.path(), &promisor)?;
+    assert!(
+        !store.exists_without_refresh(&blob_id()),
+        "the store has read the empty pack directory"
+    );
+
+    copy_pack(&pack_dir)?;
+    Find::prefetch(&store, &[blob_id()])?;
+    assert!(
+        promisor.requests().is_empty(),
+        "as a lookup does, the store read the pack directory again and found the object there"
+    );
+    Ok(())
+}
+
+#[test]
+fn prefetch_reaches_the_promisor_through_every_wrapper() -> gix_testtools::TestResult {
+    let dir = gix_testtools::tempfile::tempdir()?;
+    let promisor = TestPromisor::new(Behavior::AddNothing, empty_pack_dir(dir.path())?);
+    let store = store_with(dir.path(), &promisor)?;
+    let ids = [blob_id()];
+
+    Find::prefetch(&store, &ids)?;
+    gix_pack::Find::prefetch(&store, &ids)?;
+    Find::prefetch(&*store, &ids)?;
+    Find::prefetch(&&store, &ids)?;
+    Find::prefetch(&std::rc::Rc::new(store.clone()), &ids)?;
+    Find::prefetch(&Box::new(store.clone()), &ids)?;
+    #[expect(
+        clippy::arc_with_non_send_sync,
+        reason = "the handle stays on this thread, as only the forwarding of `Arc` is tested"
+    )]
+    let in_arc = Arc::new(store.clone());
+    Find::prefetch(&in_arc, &ids)?;
+    Find::prefetch(&store as &dyn Find, &ids)?;
+    assert_eq!(
+        promisor.requests(),
+        vec![ids.to_vec(); 8],
+        "the cache, the handle within it, a reference, an `Rc`, a `Box`, an `Arc` and a trait object pass it on"
+    );
+
+    let proxy = gix_odb::memory::Proxy::new(store.clone(), gix_hash::Kind::Sha1);
+    let in_memory_blob_id = gix_object::Write::write_buf(&proxy, gix_object::Kind::Blob, b"in memory")?;
+    Find::prefetch(&proxy, &[in_memory_blob_id, blob_id()])?;
+    assert_eq!(
+        promisor.requests().last(),
+        Some(&vec![blob_id()]),
+        "a proxy passes it on without the objects it holds in memory"
+    );
+    Ok(())
+}
+
+#[test]
+fn prefetch_asks_nothing_if_no_object_is_missing_or_fetching_is_off() -> gix_testtools::TestResult {
+    let dir = gix_testtools::tempfile::tempdir()?;
+    let promisor = TestPromisor::new(Behavior::AddPack, empty_pack_dir(dir.path())?);
+    let mut store = store_with(dir.path(), &promisor)?;
+    let present_blob_id = gix_object::Write::write_buf(&store, gix_object::Kind::Blob, b"present")?;
+
+    Find::prefetch(&store, &[present_blob_id])?;
+    Find::prefetch(&store, &[])?;
+    store.fetch_missing = false;
+    Find::prefetch(&store, &[blob_id()])?;
+    assert!(promisor.requests().is_empty(), "none of these asked the promisor");
+    Ok(())
+}
+
+#[test]
+fn prefetch_asks_for_the_replacements_that_lookups_read() -> gix_testtools::TestResult {
+    let dir = gix_testtools::tempfile::tempdir()?;
+    let promisor = TestPromisor::new(Behavior::AddNothing, empty_pack_dir(dir.path())?);
+    let replaced_blob_id = other_blob_id();
+    let mut store = gix_odb::at_opts(
+        dir.path(),
+        gix_hash::Kind::Sha1,
+        [(replaced_blob_id, blob_id())],
+        gix_odb::store::init::Options {
+            promisor: Some(promisor.clone() as Arc<dyn gix_odb::Promisor>),
+            ..Default::default()
+        },
+    )?;
+
+    Find::prefetch(&store, &[replaced_blob_id])?;
+    store.ignore_replacements = true;
+    Find::prefetch(&store, &[replaced_blob_id])?;
+    assert_eq!(
+        promisor.requests(),
+        [vec![blob_id()], vec![replaced_blob_id]],
+        "the replacement is asked for, unless the handle ignores replacements"
     );
     Ok(())
 }

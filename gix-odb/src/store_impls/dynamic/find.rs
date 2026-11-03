@@ -67,13 +67,8 @@ where
                     r.original_id
                 ));
             }
-        } else if !self.ignore_replacements
-            && let Ok(pos) = self
-                .store
-                .replacements
-                .binary_search_by(|(map_this, _)| map_this.as_ref().cmp(id))
-        {
-            id = self.store.replacements[pos].1.as_ref();
+        } else {
+            id = self.replaced(id);
         }
 
         let mut fetched = false;
@@ -310,18 +305,56 @@ where
         if !promisor.fetch(&[id.to_owned()])? {
             return Ok(false);
         }
-        self.refresh_after_fetch(snapshot)?;
+        self.reread_object_directories(snapshot)?;
         Ok(true)
     }
 
-    /// Read the object directories again after the promisor added objects to them, whatever the refresh mode is.
-    pub(crate) fn refresh_after_fetch(&self, snapshot: &mut load_index::Snapshot) -> Result<()> {
+    /// Read the object directories again, whatever the refresh mode is, as the promisor may have added objects to them.
+    pub(crate) fn reread_object_directories(&self, snapshot: &mut load_index::Snapshot) -> Result<()> {
         if let Some(new_snapshot) = self
             .store
             .consolidate_with_disk_state(false, true, self.loose_compression)?
         {
             *snapshot = new_snapshot;
             self.clear_cache();
+        }
+        Ok(())
+    }
+
+    /// The id of the object that a lookup of `id` reads: that of its replacement, unless this handle ignores replacements.
+    pub(crate) fn replaced<'a>(&'a self, id: &'a gix_hash::oid) -> &'a gix_hash::oid {
+        if self.ignore_replacements {
+            return id;
+        }
+        match self
+            .store
+            .replacements
+            .binary_search_by(|(map_this, _)| map_this.as_ref().cmp(id))
+        {
+            Ok(pos) => self.store.replacements[pos].1.as_ref(),
+            Err(_) => id,
+        }
+    }
+
+    /// Ask the promisor in one request for those of `ids` that none of the object directories hold, as their replacements
+    /// if they are replaced, and read the object directories again if it added objects.
+    fn prefetch_missing(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        let Some(promisor) = self.fetching_promisor() else {
+            return Ok(());
+        };
+        let mut seen = gix_hashtable::HashSet::default();
+        let mut missing: Vec<_> = ids
+            .iter()
+            .map(|id| self.replaced(id).to_owned())
+            .filter(|id| seen.insert(*id) && !self.exists_without_refresh(id))
+            .collect();
+        if !missing.is_empty() && matches!(self.refresh, super::RefreshMode::AfterAllIndicesLoaded) {
+            // As a lookup does, look for the objects that were stored since the last refresh before asking for them.
+            self.reread_object_directories(&mut self.snapshot.borrow_mut())?;
+            missing.retain(|id| !self.exists_without_refresh(id));
+        }
+        if !missing.is_empty() && promisor.fetch(&missing)? {
+            self.reread_object_directories(&mut self.snapshot.borrow_mut())?;
         }
         Ok(())
     }
@@ -387,6 +420,10 @@ where
         let mut snapshot = self.snapshot.borrow_mut();
         let mut inflate = self.inflate.borrow_mut();
         self.try_find_cached_inner(id, buffer, &mut inflate, pack_cache, &mut snapshot, None)
+    }
+
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        self.prefetch_missing(ids)
     }
 
     fn location_by_oid(
@@ -562,6 +599,10 @@ where
 {
     fn try_find<'a>(&self, id: &gix_hash::oid, buffer: &'a mut Vec<u8>) -> Result<Option<gix_object::Data<'a>>> {
         gix_pack::Find::try_find(self, id, buffer).map(|t| t.map(|t| t.0))
+    }
+
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        gix_pack::Find::prefetch(self, ids)
     }
 }
 

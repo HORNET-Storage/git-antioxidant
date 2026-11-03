@@ -157,6 +157,19 @@ where
         }
         self.inner.try_find(id, buffer)
     }
+
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        match self.memory.as_ref() {
+            Some(map) => {
+                // Objects held in memory aren't read from `inner`, so it needn't fetch them.
+                let map = map.borrow();
+                let not_in_memory: Vec<_> = ids.iter().filter(|id| !map.contains_key(*id)).copied().collect();
+                drop(map);
+                self.inner.prefetch(&not_in_memory)
+            }
+            None => self.inner.prefetch(ids),
+        }
+    }
 }
 
 impl<T> gix_object::Exists for Proxy<T>

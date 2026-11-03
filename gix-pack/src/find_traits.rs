@@ -43,6 +43,14 @@ pub trait Find {
         pack_cache: &mut dyn crate::cache::DecodeEntry,
     ) -> Result<Option<(gix_object::Data<'a>, Option<data::entry::Location>)>>;
 
+    /// Say that the objects named by `ids` will be read soon, as [`gix_object::Find::prefetch()`] does, so that a store
+    /// that fetches missing objects can get them all in one request. Stores that don't fetch objects do nothing, which
+    /// is the default.
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        let _ = ids;
+        Ok(())
+    }
+
     /// Find the pack location where an object with `id` can be found in the database.
     ///
     /// Returns `Ok(None)` if no pack holds the object, including when it exists only as a loose object.
@@ -174,6 +182,10 @@ mod find_impls {
             (*self).try_find_cached(id, buffer, pack_cache)
         }
 
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            (*self).prefetch(ids)
+        }
+
         fn location_by_oid(&self, id: &oid, buf: &mut Vec<u8>) -> Result<Option<data::entry::Location>> {
             (*self).location_by_oid(id, buf)
         }
@@ -202,6 +214,10 @@ mod find_impls {
             pack_cache: &mut dyn crate::cache::DecodeEntry,
         ) -> Result<Option<(gix_object::Data<'a>, Option<data::entry::Location>)>> {
             self.deref().try_find_cached(id, buffer, pack_cache)
+        }
+
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            self.deref().prefetch(ids)
         }
 
         fn location_by_oid(&self, id: &oid, buf: &mut Vec<u8>) -> Result<Option<data::entry::Location>> {
@@ -234,6 +250,10 @@ mod find_impls {
             self.deref().try_find_cached(id, buffer, pack_cache)
         }
 
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            self.deref().prefetch(ids)
+        }
+
         fn location_by_oid(&self, id: &oid, buf: &mut Vec<u8>) -> Result<Option<data::entry::Location>> {
             self.deref().location_by_oid(id, buf)
         }
@@ -262,6 +282,10 @@ mod find_impls {
             pack_cache: &mut dyn crate::cache::DecodeEntry,
         ) -> Result<Option<(gix_object::Data<'a>, Option<data::entry::Location>)>> {
             self.deref().try_find_cached(id, buffer, pack_cache)
+        }
+
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            self.deref().prefetch(ids)
         }
 
         fn location_by_oid(&self, id: &oid, buf: &mut Vec<u8>) -> Result<Option<data::entry::Location>> {

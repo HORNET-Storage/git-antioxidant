@@ -110,6 +110,10 @@ impl gix_object::Find for ByRef<'_> {
     fn try_find<'b>(&self, id: &oid, buffer: &'b mut Vec<u8>) -> Result<Option<gix_object::Data<'b>>> {
         self.0.try_find(id, buffer)
     }
+
+    fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+        self.0.prefetch(ids)
+    }
 }
 
 /// Return the subject of `message`, as [`Commit::subject()`] does.

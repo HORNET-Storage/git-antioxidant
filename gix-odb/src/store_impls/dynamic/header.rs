@@ -34,13 +34,8 @@ where
                     r.original_id
                 ));
             }
-        } else if !self.ignore_replacements
-            && let Ok(pos) = self
-                .store
-                .replacements
-                .binary_search_by(|(map_this, _)| map_this.as_ref().cmp(id))
-        {
-            id = self.store.replacements[pos].1.as_ref();
+        } else {
+            id = self.replaced(id);
         }
 
         let mut fetched = false;

@@ -429,6 +429,10 @@ mod expand {
             *self.decoded_objects.borrow_mut() += 1;
             res
         }
+
+        fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+            self.objects.prefetch(ids)
+        }
     }
 
     struct ExpandedCountingObjects<'a> {
@@ -474,6 +478,10 @@ mod expand {
                     Ok(Some(obj))
                 }
             }
+        }
+
+        fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+            self.objects.prefetch(ids)
         }
     }
 }

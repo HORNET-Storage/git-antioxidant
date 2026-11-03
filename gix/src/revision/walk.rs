@@ -377,6 +377,10 @@ impl Find for Objects<'_> {
             data: buffer,
         }))
     }
+
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        self.repo.objects.prefetch(ids)
+    }
 }
 
 pub(crate) mod iter_impl {

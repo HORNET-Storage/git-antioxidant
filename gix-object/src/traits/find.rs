@@ -19,6 +19,16 @@ pub trait Find {
     /// Returns `Some` object if it was present in the database, or the error that occurred during lookup or object
     /// retrieval.
     fn try_find<'a>(&self, id: &gix_hash::oid, buffer: &'a mut Vec<u8>) -> Result<Option<crate::Data<'a>>>;
+
+    /// Say that the objects named by `ids` will be read soon, so that a store that fetches missing objects, like that
+    /// of a partial clone, can get them all in one request instead of one request per object.
+    ///
+    /// It's only a hint, as [`try_find()`](Self::try_find()) finds the objects without it. Stores that don't fetch
+    /// objects do nothing, which is the default. An error tells that the objects couldn't be fetched.
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        let _ = ids;
+        Ok(())
+    }
 }
 
 /// Find the header of an object in the object store.
@@ -58,6 +68,10 @@ mod _impls {
         fn try_find<'a>(&self, id: &oid, buffer: &'a mut Vec<u8>) -> Result<Option<Data<'a>>> {
             (*self).try_find(id, buffer)
         }
+
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            (*self).prefetch(ids)
+        }
     }
 
     impl<T> crate::FindHeader for &T
@@ -94,6 +108,10 @@ mod _impls {
         fn try_find<'a>(&self, id: &oid, buffer: &'a mut Vec<u8>) -> Result<Option<Data<'a>>> {
             self.deref().try_find(id, buffer)
         }
+
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            self.deref().prefetch(ids)
+        }
     }
 
     impl<T> crate::FindHeader for Rc<T>
@@ -111,6 +129,10 @@ mod _impls {
     {
         fn try_find<'a>(&self, id: &oid, buffer: &'a mut Vec<u8>) -> Result<Option<Data<'a>>> {
             self.deref().try_find(id, buffer)
+        }
+
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            self.deref().prefetch(ids)
         }
     }
 
@@ -138,6 +160,10 @@ mod _impls {
     {
         fn try_find<'a>(&self, id: &oid, buffer: &'a mut Vec<u8>) -> Result<Option<Data<'a>>> {
             self.deref().try_find(id, buffer)
+        }
+
+        fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+            self.deref().prefetch(ids)
         }
     }
 

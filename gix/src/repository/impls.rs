@@ -188,6 +188,17 @@ impl gix_object::Find for crate::Repository {
         }
         self.objects.try_find(id, buffer)
     }
+
+    fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+        // The empty tree is found without being stored, so it's never fetched.
+        let empty_tree_id = ObjectId::empty_tree(self.object_hash());
+        if ids.contains(&empty_tree_id) {
+            let ids: Vec<_> = ids.iter().filter(|id| **id != empty_tree_id).copied().collect();
+            self.objects.prefetch(&ids)
+        } else {
+            self.objects.prefetch(ids)
+        }
+    }
 }
 
 impl gix_object::Exists for crate::Repository {

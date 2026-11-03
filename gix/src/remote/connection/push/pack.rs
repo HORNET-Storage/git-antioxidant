@@ -159,6 +159,10 @@ impl gix_object::Find for Objects<'_> {
             data: buffer,
         }))
     }
+
+    fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+        gix_object::Find::prefetch(self.objects, ids)
+    }
 }
 
 /// Write the objects of `selection` from `repo` as a pack to `out`, as `arguments` allow the remote to receive it, as

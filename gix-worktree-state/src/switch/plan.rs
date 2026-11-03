@@ -397,4 +397,13 @@ where
         }
         self.0.try_find(id, buffer)
     }
+
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        if ids.iter().any(gix_hash::ObjectId::is_empty_tree) {
+            let ids: Vec<_> = ids.iter().filter(|id| !id.is_empty_tree()).copied().collect();
+            self.0.prefetch(&ids)
+        } else {
+            self.0.prefetch(ids)
+        }
+    }
 }

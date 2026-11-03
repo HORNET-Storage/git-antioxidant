@@ -60,6 +60,18 @@ fn empty_bare_repo(path: &Path) -> Result<gix::Repository> {
     .into())
 }
 
+/// Open the repository at `target` with a promisor that copies the objects it's asked for from the repository at
+/// `source`.
+fn open_with_promisor(source: &Path, target: &Path) -> Result<(gix::Repository, Arc<CopyLooseObjects>)> {
+    let promisor = Arc::new(CopyLooseObjects {
+        from: source.join("objects"),
+        to: target.join("objects"),
+        requests: Mutex::default(),
+    });
+    let repo = gix::open_opts(target, gix::open::Options::isolated().promisor(promisor.clone()))?;
+    Ok((repo, promisor))
+}
+
 #[test]
 fn objects_missing_from_the_object_database_are_fetched() -> TestResult {
     let source = tempfile::tempdir()?;
@@ -68,13 +80,7 @@ fn objects_missing_from_the_object_database_are_fetched() -> TestResult {
         .detach();
     let target = tempfile::tempdir()?;
     empty_bare_repo(target.path())?;
-
-    let promisor = Arc::new(CopyLooseObjects {
-        from: source.path().join("objects"),
-        to: target.path().join("objects"),
-        requests: Mutex::default(),
-    });
-    let repo = gix::open_opts(target.path(), gix::open::Options::isolated().promisor(promisor.clone()))?;
+    let (repo, promisor) = open_with_promisor(source.path(), target.path())?;
 
     assert!(
         !repo.has_object(blob_id),
@@ -91,6 +97,34 @@ fn objects_missing_from_the_object_database_are_fetched() -> TestResult {
         promisor.requests(),
         [vec![blob_id]],
         "the repository asked for the missing object alone"
+    );
+    Ok(())
+}
+
+#[test]
+fn prefetched_objects_are_fetched_in_one_request() -> TestResult {
+    let source = tempfile::tempdir()?;
+    let source_repo = empty_bare_repo(source.path())?;
+    let first_blob_id = source_repo.write_blob(b"first")?.detach();
+    let second_blob_id = source_repo.write_blob(b"second")?.detach();
+    let target = tempfile::tempdir()?;
+    empty_bare_repo(target.path())?;
+    let (repo, promisor) = open_with_promisor(source.path(), target.path())?;
+
+    let empty_tree_id = gix::ObjectId::empty_tree(repo.object_hash());
+    gix::objs::Find::prefetch(&repo, &[first_blob_id, empty_tree_id, second_blob_id])?;
+    assert_eq!(
+        promisor.requests(),
+        [vec![first_blob_id, second_blob_id]],
+        "one request for both objects, without the empty tree, which is found without being stored"
+    );
+
+    assert_eq!(repo.find_blob(first_blob_id)?.data, b"first");
+    assert_eq!(repo.find_blob(second_blob_id)?.data, b"second");
+    assert_eq!(
+        promisor.requests().len(),
+        1,
+        "the prefetched objects are read without asking again"
     );
     Ok(())
 }

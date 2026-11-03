@@ -204,6 +204,10 @@ where
             self.db.try_find(id, buf)
         }
     }
+
+    fn prefetch(&self, ids: &[gix::ObjectId]) -> gix::Result<()> {
+        self.db.prefetch(ids)
+    }
 }
 
 #[derive(Clone)]

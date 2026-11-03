@@ -518,4 +518,8 @@ impl<F: crate::Find> gix_object::Find for Objects<F> {
     fn try_find<'a>(&self, id: &oid, buffer: &'a mut Vec<u8>) -> Result<Option<gix_object::Data<'a>>> {
         Ok(self.0.try_find(id, buffer)?.map(|(object, _location)| object))
     }
+
+    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
+        self.0.prefetch(ids)
+    }
 }

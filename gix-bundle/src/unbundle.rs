@@ -139,6 +139,20 @@ impl<T: Find> Find for WithNewPack<'_, T> {
         }
         self.objects.try_find(id, buffer)
     }
+
+    fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+        match self.pack {
+            Some(pack) => {
+                let not_in_pack: Vec<_> = ids
+                    .iter()
+                    .filter(|id| pack.index.lookup(*id).is_none())
+                    .copied()
+                    .collect();
+                self.objects.prefetch(&not_in_pack)
+            }
+            None => self.objects.prefetch(ids),
+        }
+    }
 }
 
 impl<T: Exists> Exists for WithNewPack<'_, T> {

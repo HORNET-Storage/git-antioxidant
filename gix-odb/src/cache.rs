@@ -172,6 +172,10 @@ mod impls {
         fn try_find<'a>(&self, id: &oid, buffer: &'a mut Vec<u8>) -> Result<Option<Data<'a>>> {
             gix_pack::Find::try_find(self, id, buffer).map(|t| t.map(|t| t.0))
         }
+
+        fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+            self.inner.prefetch(ids)
+        }
     }
 
     impl<S> gix_object::Exists for Cache<S>
@@ -234,6 +238,10 @@ mod impls {
                 obj_cache.put(id.as_ref().to_owned(), obj.kind, obj.data);
             }
             Ok(possibly_obj)
+        }
+
+        fn prefetch(&self, ids: &[ObjectId]) -> Result<()> {
+            self.inner.prefetch(ids)
         }
 
         fn location_by_oid(&self, id: &oid, buf: &mut Vec<u8>) -> Result<Option<gix_pack::data::entry::Location>> {
