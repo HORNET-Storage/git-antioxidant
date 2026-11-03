@@ -30,6 +30,7 @@ mod object;
 mod open;
 #[cfg(feature = "attributes")]
 mod pathspec;
+mod promisor;
 #[cfg(feature = "rebase")]
 mod rebase;
 mod reference;

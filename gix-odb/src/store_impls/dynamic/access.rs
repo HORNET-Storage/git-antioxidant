@@ -21,4 +21,9 @@ impl Store {
     pub fn replacements(&self) -> impl Iterator<Item = (gix_hash::ObjectId, gix_hash::ObjectId)> + '_ {
         self.replacements.iter().copied()
     }
+
+    /// What this store asks for objects that none of its object directories hold, if anything.
+    pub fn promisor(&self) -> Option<&std::sync::Arc<dyn crate::Promisor>> {
+        self.promisor.as_ref()
+    }
 }

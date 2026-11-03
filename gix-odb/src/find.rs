@@ -1,10 +1,11 @@
 /// An object header informing about object properties, without it being fully decoded in the process.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Header {
-    /// The object was not packed, but is currently located in the loose object portion of the database.
+    /// The object wasn't found in a pack.
     ///
-    /// As packs are searched first, this means that in this very moment, the object whose header we retrieved is unique
-    /// in the object database.
+    /// It's a loose object, an object held in [memory](crate::memory::Proxy), or a missing object whose header a
+    /// [promisor](crate::Promisor) knows. As packs are searched first, a loose object whose header we retrieved is,
+    /// in this very moment, unique in the object database.
     Loose {
         /// The kind of the object.
         kind: gix_object::Kind,

@@ -156,6 +156,8 @@ where
             let mut r = repo.clone();
             // assure that checking for unknown server refs doesn't trigger ODB refreshes.
             r.objects.refresh = RefreshMode::Never;
+            // Nor fetches from a promisor: like Git, the negotiation only tells which objects are present.
+            r.objects.fetch_missing = false;
             // we cache everything of importance in the graph and thus don't need an object cache.
             r.objects.unset_object_cache();
             r
@@ -172,7 +174,12 @@ where
             shallow: &self.shallow,
             tags: con.remote.fetch_tags,
             negotiator,
-            open_options: repo.options.clone(),
+            open_options: {
+                // Alternates are other repositories, whose objects the promisor doesn't supply.
+                let mut options = repo.options.clone();
+                options.promisor = None;
+                options
+            },
         };
 
         let write_pack_options = gix_pack::bundle::write::Options {

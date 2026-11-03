@@ -317,6 +317,8 @@ impl Submodule<'_> {
             .clone()
             .without_repository_environment_overrides();
         options.git_dir_trust = None;
+        // A promisor supplies the objects of the superproject, while the submodule has an object database of its own.
+        options.promisor = None;
         match crate::open_opts(self.git_dir_try_old_form()?, options) {
             Ok(mut repo) => {
                 if repo.workdir().is_none() {

@@ -477,6 +477,60 @@ mod blocking_and_async_io {
         Ok(())
     }
 
+    #[test]
+    #[cfg(feature = "blocking-network-client")]
+    fn negotiation_never_asks_the_promisor_for_objects() -> TestResult {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        /// A promisor that adds nothing and counts how often it's asked.
+        #[derive(Default)]
+        struct CountingPromisor(AtomicUsize);
+        impl gix::odb::Promisor for CountingPromisor {
+            fn fetch(&self, _ids: &[gix::ObjectId]) -> gix::Result<bool> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(false)
+            }
+        }
+
+        // Blocking local transport spawns `upload-pack`, which inherits ambient Git configuration.
+        // Isolate it in a child to keep fetch I/O parallel without changing the parent environment.
+        if gix_testtools::run_in_isolated_process()? {
+            return Ok(());
+        }
+        let remote_dir = TempDir::new()?;
+        let remote_repo = init_repo(remote_dir.path())?;
+        let remote_main = commit_empty(&remote_repo, "remote-main")?;
+
+        let local_dir = TempDir::new()?;
+        commit_empty(&init_repo(local_dir.path())?, "local-main")?;
+        let promisor = Arc::new(CountingPromisor::default());
+        let local_repo = gix::open_opts(local_dir.path(), crate::restricted().promisor(promisor.clone()))?;
+
+        let mut remote = local_repo
+            .remote_at(remote_repo.workdir().expect("non-bare"))?
+            .with_fetch_tags(fetch::Tags::None);
+        remote.replace_refspecs(Some("+HEAD:refs/remotes/origin/main"), Fetch)?;
+        remote
+            .connect(Fetch)?
+            .prepare_fetch(gix::progress::Discard, Default::default())?
+            .receive(gix::progress::Discard, &AtomicBool::default())?;
+
+        assert_eq!(
+            local_repo.find_reference("refs/remotes/origin/main")?.id(),
+            remote_main,
+            "the remote's commit was fetched"
+        );
+        assert_eq!(
+            promisor.0.load(Ordering::SeqCst),
+            0,
+            "like Git, the negotiation asks only which of the remote's commits are present, and never fetches them"
+        );
+        Ok(())
+    }
+
     #[bisync::bisync]
     #[cfg_attr(feature = "blocking-network-client", test)]
     #[cfg_attr(feature = "async-network-client-async-std", async_std::test)]

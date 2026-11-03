@@ -35,6 +35,7 @@ mod error;
 pub mod find;
 pub mod header;
 pub mod memory;
+mod promisor;
 pub mod regression;
 #[cfg(feature = "repack")]
 mod repack;

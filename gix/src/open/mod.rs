@@ -25,6 +25,9 @@ pub struct Permissions {
 #[derive(Clone)]
 pub struct Options {
     pub(crate) object_store_slots: gix_odb::store::init::Slots,
+    /// What the object database asks for objects it doesn't hold. Linked worktrees share it, but submodules don't,
+    /// as they have object databases of their own.
+    pub(crate) promisor: Option<std::sync::Arc<dyn gix_odb::Promisor>>,
     /// Define what is allowed while opening a repository.
     pub permissions: Permissions,
     /// Trust is specific to this Git directory and must not be reused when opening sub-repositories.
@@ -69,7 +72,7 @@ mod tests {
     #[test]
     fn size_of_options() {
         let actual = std::mem::size_of::<Options>();
-        let limit = 168;
+        let limit = 184;
         assert!(
             actual <= limit,
             "{actual} <= {limit}: size shouldn't change without us knowing (on windows, it's bigger)"

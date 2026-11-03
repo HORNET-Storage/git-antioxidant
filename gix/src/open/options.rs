@@ -7,6 +7,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             object_store_slots: Default::default(),
+            promisor: None,
             permissions: Default::default(),
             git_dir_trust: None,
             filter_config_section: None,
@@ -90,6 +91,15 @@ impl Options {
     /// but should be controlled on the server.
     pub fn object_store_slots(mut self, slots: gix_odb::store::init::Slots) -> Self {
         self.object_store_slots = slots;
+        self
+    }
+
+    /// Ask `promisor` for objects that the object database doesn't hold, as Git asks a promisor remote in a partial
+    /// clone, instead of reporting them as missing.
+    ///
+    /// Linked worktrees of the repository use it too, as they share its object database, but its submodules don't.
+    pub fn promisor(mut self, promisor: std::sync::Arc<dyn gix_odb::Promisor>) -> Self {
+        self.promisor = Some(promisor);
         self
     }
 
@@ -203,6 +213,7 @@ impl gix_sec::trust::DefaultForLevel for Options {
         match level {
             gix_sec::Trust::Full => Options {
                 object_store_slots: Default::default(),
+                promisor: None,
                 permissions: Permissions::default_for_level(level),
                 git_dir_trust: gix_sec::Trust::Full.into(),
                 filter_config_section: Some(config::section::is_trusted),
@@ -220,6 +231,7 @@ impl gix_sec::trust::DefaultForLevel for Options {
             },
             gix_sec::Trust::Reduced => Options {
                 object_store_slots: gix_odb::store::init::Slots::Given(32), // limit resource usage
+                promisor: None,
                 permissions: Permissions::default_for_level(level),
                 git_dir_trust: gix_sec::Trust::Reduced.into(),
                 filter_config_section: Some(config::section::is_trusted),

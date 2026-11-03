@@ -35,6 +35,13 @@ where
     /// Changing this value does not affect loose object databases that are already open or change the value in other handles.
     pub loose_compression: gix_zlib::Compression,
 
+    /// If true, the default, ask the store's [promisor](crate::Promisor) for objects that none of its object
+    /// directories hold. If false, report them as missing.
+    ///
+    /// Turn it off where a missing object is to be expected or reported rather than fetched, like in connectivity
+    /// checks, and in the handle that a promisor uses itself.
+    pub fetch_missing: bool,
+
     pub(crate) token: Option<handle::Mode>,
     snapshot: RefCell<load_index::Snapshot>,
     inflate: RefCell<gix_zlib::Inflate>,

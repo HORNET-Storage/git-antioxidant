@@ -10,6 +10,8 @@ pub fn function(mut repo: gix::Repository, spec: Option<String>, mut out: impl s
     repo.object_cache_size_if_unset(4 * 1024 * 1024);
     // We expect to be finding a bunch of non-existent objects here - never refresh the ODB
     repo.objects.refresh_never();
+    // nor fetch them, which `git fsck` doesn't do in a partial clone either.
+    repo.objects.fetch_missing = false;
 
     let id = repo
         .rev_parse_single(spec.as_str())

@@ -59,6 +59,7 @@ where
         snapshot: &mut load_index::Snapshot,
         recursion: Option<DeltaBaseRecursion<'_>>,
     ) -> Result<Option<(gix_object::Data<'a>, Option<gix_pack::data::entry::Location>)>> {
+        let is_delta_base = recursion.is_some();
         if let Some(r) = recursion {
             if r.depth >= self.max_recursion_depth {
                 bail!(delta_base_recursion_limit_error(
@@ -75,6 +76,7 @@ where
             id = self.store.replacements[pos].1.as_ref();
         }
 
+        let mut fetched = false;
         'outer: loop {
             {
                 let marker = snapshot.marker;
@@ -275,13 +277,53 @@ where
                     *snapshot = new_snapshot;
                     self.clear_cache();
                 }
-                None => return loose_error.map_or(Ok(None), Err),
+                None => {
+                    if let Some(err) = loose_error {
+                        return Err(err);
+                    }
+                    // As Git does in a partial clone, ask the promisor for the object once, then look again.
+                    // A delta base isn't fetched, as a stored pack must hold or reach every base it needs.
+                    if is_delta_base || fetched || !self.fetch_missing_object(id, snapshot)? {
+                        return Ok(None);
+                    }
+                    fetched = true;
+                }
             }
         }
     }
 
     pub(crate) fn clear_cache(&self) {
         self.packed_object_count.borrow_mut().take();
+    }
+
+    /// The store's promisor, if this handle asks it for missing objects.
+    pub(crate) fn fetching_promisor(&self) -> Option<&dyn crate::Promisor> {
+        self.store.promisor.as_deref().filter(|_| self.fetch_missing)
+    }
+
+    /// Ask the promisor for `id`, which none of the object directories hold, and read them again if it added objects.
+    /// Return `true` if the lookup should look for `id` once more.
+    pub(crate) fn fetch_missing_object(&self, id: &gix_hash::oid, snapshot: &mut load_index::Snapshot) -> Result<bool> {
+        let Some(promisor) = self.fetching_promisor() else {
+            return Ok(false);
+        };
+        if !promisor.fetch(&[id.to_owned()])? {
+            return Ok(false);
+        }
+        self.refresh_after_fetch(snapshot)?;
+        Ok(true)
+    }
+
+    /// Read the object directories again after the promisor added objects to them, whatever the refresh mode is.
+    pub(crate) fn refresh_after_fetch(&self, snapshot: &mut load_index::Snapshot) -> Result<()> {
+        if let Some(new_snapshot) = self
+            .store
+            .consolidate_with_disk_state(false, true, self.loose_compression)?
+        {
+            *snapshot = new_snapshot;
+            self.clear_cache();
+        }
+        Ok(())
     }
 
     /// Like [`exists()`](gix_object::Exists::exists), but never look for packs that were added since the last refresh,

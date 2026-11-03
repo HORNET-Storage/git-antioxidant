@@ -242,6 +242,7 @@ impl ThreadSafeRepository {
         let Options {
             ref mut git_dir_trust,
             object_store_slots,
+            ref promisor,
             filter_config_section,
             lossy_config,
             lenient_config,
@@ -677,6 +678,7 @@ impl ThreadSafeRepository {
                         alloc_limit_bytes: config.alloc_limit_bytes,
                         loose_compression: config.loose_compression,
                         current_dir: current_dir.to_owned().into(),
+                        promisor: promisor.clone(),
                     },
                 )
                 .or_error()?,

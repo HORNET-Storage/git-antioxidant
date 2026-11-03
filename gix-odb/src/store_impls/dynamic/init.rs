@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Options for use in [`Store::at_opts()`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     /// How to obtain a size for the slot map.
     pub slots: Slots,
@@ -26,6 +26,24 @@ pub struct Options {
     /// Defaults to [`Compression::BEST_SPEED`](gix_zlib::Compression::BEST_SPEED), which is
     /// also what `git` uses unless configured otherwise with `core.looseCompression` or `core.compression`.
     pub loose_compression: gix_zlib::Compression,
+    /// What to ask for objects that none of the object directories hold, as Git asks a promisor remote in a
+    /// partial clone.
+    ///
+    /// Defaults to `None`, so that a missing object is reported as missing.
+    pub promisor: Option<Arc<dyn crate::Promisor>>,
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("slots", &self.slots)
+            .field("use_multi_pack_index", &self.use_multi_pack_index)
+            .field("alloc_limit_bytes", &self.alloc_limit_bytes)
+            .field("current_dir", &self.current_dir)
+            .field("loose_compression", &self.loose_compression)
+            .field("promisor", &self.promisor.is_some())
+            .finish()
+    }
 }
 
 impl Default for Options {
@@ -36,6 +54,7 @@ impl Default for Options {
             alloc_limit_bytes: None,
             current_dir: None,
             loose_compression: gix_zlib::Compression::BEST_SPEED,
+            promisor: None,
         }
     }
 }
@@ -88,6 +107,7 @@ impl Store {
             alloc_limit_bytes,
             current_dir,
             loose_compression,
+            promisor,
         }: Options,
     ) -> std::io::Result<Self> {
         let _span = gix_trace::detail!("gix_odb::Store::at()");
@@ -147,6 +167,7 @@ impl Store {
             num_handles_stable: Default::default(),
             num_handles_unstable: Default::default(),
             num_disk_state_consolidation: Default::default(),
+            promisor,
         })
     }
 }

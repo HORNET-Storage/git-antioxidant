@@ -78,6 +78,7 @@ impl crate::Repository {
                     alloc_limit_bytes: self.config.alloc_limit_bytes,
                     current_dir: Some(current_dir.to_owned()),
                     loose_compression: self.objects.loose_compression,
+                    promisor: store.promisor().cloned(),
                 },
             )
             .or_raise(|| message("Could not reopen the object database with an absolute path"))?
@@ -85,6 +86,7 @@ impl crate::Repository {
             handle.refresh = self.objects.refresh;
             handle.max_recursion_depth = self.objects.max_recursion_depth;
             handle.ignore_replacements = self.objects.ignore_replacements;
+            handle.fetch_missing = self.objects.fetch_missing;
             // Cloning resets pack caches while retaining their constructors and the enclosing object memory.
             let mut objects = self.objects.clone();
             **objects = handle;

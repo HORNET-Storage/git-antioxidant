@@ -80,6 +80,9 @@ pub mod alternate;
 #[cfg(feature = "repack")]
 pub mod repack;
 
+mod promisor;
+pub use promisor::Promisor;
+
 /// A way to access objects along with pre-configured thread-local caches for packed base objects as well as objects themselves.
 ///
 /// By default, no cache will be used.
@@ -149,6 +152,7 @@ use store::types;
 ///   enter the same branch.
 /// - sync with the state on disk if objects aren't found to catch up with changes if an object seems to be missing.
 ///    - turn off the behaviour above for all handles if objects are expected to be missing due to spare checkouts.
+/// - objects that a partial clone left out are fetched through a [`Promisor`], if the store has one.
 pub struct Store {
     /// The central write lock without which the slotmap index can't be changed.
     write: parking_lot::Mutex<()>,
@@ -188,6 +192,8 @@ pub struct Store {
     alloc_limit_bytes: Option<usize>,
     /// The compression level to use when writing loose objects.
     loose_compression: gix_zlib::Compression,
+    /// What to ask for objects that none of the object directories hold, as in a partial clone.
+    pub(crate) promisor: Option<Arc<dyn Promisor>>,
 }
 
 /// Create a new cached handle to the object store with support for additional options.

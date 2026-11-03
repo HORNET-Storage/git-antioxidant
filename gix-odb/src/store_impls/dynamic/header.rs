@@ -26,6 +26,7 @@ where
         snapshot: &mut load_index::Snapshot,
         recursion: Option<DeltaBaseRecursion<'_>>,
     ) -> Result<Option<Header>> {
+        let is_delta_base = recursion.is_some();
         if let Some(r) = recursion {
             if r.depth >= self.max_recursion_depth {
                 bail!(delta_base_recursion_limit_error(
@@ -42,6 +43,7 @@ where
             id = self.store.replacements[pos].1.as_ref();
         }
 
+        let mut fetched = false;
         'outer: loop {
             {
                 let marker = snapshot.marker;
@@ -187,7 +189,29 @@ where
                     *snapshot = new_snapshot;
                     self.clear_cache();
                 }
-                None => return loose_error.map_or(Ok(None), Err),
+                None => {
+                    if let Some(err) = loose_error {
+                        return Err(err);
+                    }
+                    if is_delta_base || fetched {
+                        return Ok(None);
+                    }
+                    // As Git does in a partial clone, ask the promisor, which may know the header without fetching
+                    // the object. Otherwise, ask it for the object once, then look again.
+                    // A delta base isn't fetched, as a stored pack must hold or reach every base it needs.
+                    if let Some(promisor) = self.fetching_promisor()
+                        && let Some(header) = promisor.header_of_missing(id)?
+                    {
+                        return Ok(Some(Header::Loose {
+                            kind: header.kind,
+                            size: header.size,
+                        }));
+                    }
+                    if !self.fetch_missing_object(id, snapshot)? {
+                        return Ok(None);
+                    }
+                    fetched = true;
+                }
             }
         }
     }

@@ -197,7 +197,10 @@ impl Pipeline<'_> {
             };
             (id, kind)
         } else if md.is_dir() {
-            let Some(submodule_repo) = crate::open_opts(&path, repo.open_options().clone()).ok() else {
+            // The repository in the directory has an object database of its own, which the promisor doesn't supply.
+            let mut options = repo.open_options().clone();
+            options.promisor = None;
+            let Some(submodule_repo) = crate::open_opts(&path, options).ok() else {
                 return Ok(None);
             };
             let Some(id) = submodule_repo.head_id().ok() else {
