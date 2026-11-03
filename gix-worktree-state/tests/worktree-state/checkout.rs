@@ -1138,6 +1138,53 @@ fn collisions_are_detected_on_a_case_insensitive_filesystem_even_with_delayed_fi
     }
 }
 
+/// A store that lacks the blobs, as that of a partial clone does, is asked for those of all files and links in one
+/// request before any is written, and the checkout writes the same files as with every blob present.
+#[test]
+fn missing_blobs_are_fetched_in_one_request() -> TestResult {
+    let source_tree = fixture_path("make_mixed_without_submodules");
+    let git_dir = source_tree.join(".git");
+    let mut index = gix_index::File::at(
+        git_dir.join("index"),
+        gix_testtools::object_hash(),
+        false,
+        Default::default(),
+    )?;
+    let objects_dir = gix_testtools::tempfile::tempdir()?;
+    let (odb, promisor) = gix_testtools::promisor::store(git_dir.join("objects"), objects_dir.path())?;
+    let destination = gix_testtools::tempfile::tempdir_in(std::env::current_dir()?)?;
+    let opts = opts_from_probe();
+
+    let outcome = gix_worktree_state::checkout(
+        &mut index,
+        destination.path(),
+        odb.into_inner().into_arc()?,
+        &progress::Discard,
+        &progress::Discard,
+        &AtomicBool::default(),
+        opts.clone(),
+    )?;
+
+    // The fixture holds files and links only, whose blobs are written.
+    let mut blob_ids = Vec::new();
+    for entry in index.entries() {
+        if !blob_ids.contains(&entry.id) {
+            blob_ids.push(entry.id);
+        }
+    }
+    assert_eq!(
+        promisor.requests(),
+        [blob_ids],
+        "the blobs of all files and links are asked for in one request, each once"
+    );
+    assert!(
+        outcome.collisions.is_empty() && outcome.errors.is_empty(),
+        "every file is written"
+    );
+    assert_equality(&source_tree, &destination, opts.fs.symlink)?;
+    Ok(())
+}
+
 fn multi_threaded() -> bool {
     gix_parallel::num_threads(None) > 1
 }

@@ -232,6 +232,11 @@ impl Blobs for ObjectBlobs<'_> {
         let data = self.objects.find_blob(entry.id, buf)?.data;
         Ok((data, Content::from_data(data)))
     }
+
+    fn prefetch(&mut self, entries: &[Entry<'_>]) -> gix_error::Result {
+        let blob_ids: Vec<_> = entries.iter().map(|entry| entry.id.to_owned()).collect();
+        gix_object::Find::prefetch(self.objects, &blob_ids)
+    }
 }
 
 /// Assert that git reported `line`, which shows the `behavior` that a test is about.
@@ -356,6 +361,81 @@ fn a_unique_file_name_needs_more_similarity_than_the_minimum() -> TestResult {
         &git,
         "A new/info.txt",
         "as 60% is less than the 75% that the same file name needs at a minimum of 50%",
+    );
+    Ok(())
+}
+
+/// A store that lacks the blobs, as that of a partial clone does, is asked for those that each step compares in one
+/// request before the step reads any, and the files are paired as with every blob present.
+#[test]
+fn each_step_fetches_the_blobs_it_compares_in_one_request() -> TestResult {
+    let dir = gix_testtools::scripted_fixture_read_only(FIXTURE)?.join("unique-file-name-too-different");
+    let complete_objects_dir = dir.join(".git").join("objects");
+    let objects = gix_odb::at(&complete_objects_dir, gix_testtools::object_hash())?;
+    let [old, new] = tree_ids(&dir)?;
+    let (mut old_buf, mut new_buf) = (Vec::new(), Vec::new());
+    let mut recorder = Recorder::default();
+    gix_diff::tree(
+        objects.find_tree_iter(&old, &mut old_buf)?,
+        objects.find_tree_iter(&new, &mut new_buf)?,
+        State::default(),
+        &objects,
+        &mut recorder,
+    )?;
+    let (mut sources, mut destinations) = (Vec::new(), Vec::new());
+    for change in &recorder.records {
+        match change {
+            Change::Deletion {
+                entry_mode, oid, path, ..
+            } if !entry_mode.is_tree() => sources.push(Entry {
+                location: path.as_ref(),
+                mode: *entry_mode,
+                id: oid,
+            }),
+            Change::Addition {
+                entry_mode, oid, path, ..
+            } if !entry_mode.is_tree() => destinations.push(Entry {
+                location: path.as_ref(),
+                mode: *entry_mode,
+                id: oid,
+            }),
+            _ => {}
+        }
+    }
+    let objects_dir = gix_testtools::tempfile::tempdir()?;
+    let (partial_objects, promisor) = gix_testtools::promisor::store(complete_objects_dir, objects_dir.path())?;
+    let options = Options::default();
+
+    let outcome = detect(
+        &sources,
+        &destinations,
+        &mut ObjectBlobs {
+            objects: &partial_objects,
+        },
+        options,
+    )?;
+
+    assert_eq!(
+        outcome,
+        detect(&sources, &destinations, &mut ObjectBlobs { objects: &objects }, options)?,
+        "the files are paired as with every blob present"
+    );
+    let blob_id = |location: &str| {
+        sources
+            .iter()
+            .chain(&destinations)
+            .find(|entry| entry.location == location)
+            .map(|entry| entry.id.to_owned())
+            .expect("the case has the file")
+    };
+    assert_eq!(
+        promisor.requests(),
+        [
+            vec![blob_id("old/info.txt"), blob_id("new/info.txt")],
+            vec![blob_id("new/other.txt")],
+        ],
+        "the blobs of the pair with the same file name are asked for in one request, and then those that the \
+         estimates add"
     );
     Ok(())
 }

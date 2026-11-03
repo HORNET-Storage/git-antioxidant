@@ -912,14 +912,22 @@ struct Blobs<'a, O> {
 }
 
 impl<O: gix_object::FindObjectOrHeader> Blobs<'_, O> {
-    /// The worktree root to read the file of `entry` from, or `None` to read its blob from the object database.
-    fn root(&self, entry: &rename::Entry<'_>) -> Option<PathBuf> {
-        let kind = if self.destinations.contains(entry.location) {
+    /// The side of `entry`, whose worktree root, if there is one, its file is read from.
+    fn kind(&self, entry: &rename::Entry<'_>) -> ResourceKind {
+        if self.destinations.contains(entry.location) {
             ResourceKind::NewOrDestination
         } else {
             ResourceKind::OldOrSource
-        };
-        self.diff_cache.filter.roots.by_kind(kind).map(ToOwned::to_owned)
+        }
+    }
+
+    /// The worktree root to read the file of `entry` from, or `None` to read its blob from the object database.
+    fn root(&self, entry: &rename::Entry<'_>) -> Option<PathBuf> {
+        self.diff_cache
+            .filter
+            .roots
+            .by_kind(self.kind(entry))
+            .map(ToOwned::to_owned)
     }
 
     /// Read the file of `entry` in the worktree at `root` into `buf` as Git would store it, or nothing if it is gone.
@@ -1046,5 +1054,17 @@ impl<O: gix_object::FindObjectOrHeader> rename::Blobs for Blobs<'_, O> {
             None => rename::Content::from_data(data),
         };
         Ok((data, content))
+    }
+
+    fn prefetch(&mut self, entries: &[rename::Entry<'_>]) -> Result {
+        // Files read from the worktree, and those with a null id, which have no data, need no blob.
+        let blob_ids: Vec<_> = entries
+            .iter()
+            .filter(|entry| !entry.id.is_null() && self.diff_cache.filter.roots.by_kind(self.kind(entry)).is_none())
+            .map(|entry| entry.id.to_owned())
+            .collect();
+        self.objects
+            .prefetch(&blob_ids)
+            .or_raise(|| message("Could not fetch the blobs whose similarity is estimated"))
     }
 }

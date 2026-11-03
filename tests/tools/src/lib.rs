@@ -52,6 +52,9 @@ pub mod signature;
 /// Capture complete, stable repository state for integration-test assertions.
 pub mod repository;
 
+#[cfg(feature = "promisor")]
+pub mod promisor;
+
 const ARCHIVE_DIR_NAME: &str = "generated-archives";
 const BASH_FIXTURE_PRELUDE: &str = include_str!("scripted_fixture_prelude.sh");
 

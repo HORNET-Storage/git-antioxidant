@@ -5,8 +5,8 @@ pub mod from_tree {
 
     use bstr::{BStr, BString, ByteSlice, ByteVec};
     use gix_error::{ErrorExt, bail, message};
-    use gix_object::{tree, tree::EntryKind};
-    use gix_traverse::tree::{Visit, depthfirst, visit::Action};
+    use gix_object::{FindExt, tree, tree::EntryKind};
+    use gix_traverse::tree::{Visit, breadthfirst, visit::Action};
 
     use crate::{
         Entry, PathStorage, State, Version,
@@ -57,6 +57,9 @@ pub mod from_tree {
         /// with `objects`.
         /// `options` determine which validations to perform on every path component we see, and how deep the trees may be.
         ///
+        /// The trees are read a level at a time, and the trees of each level are passed to
+        /// [`prefetch()`](gix_object::Find::prefetch()) first, so that a partial clone fetches them in one request.
+        ///
         /// # Security
         ///
         /// This currently trusts tree shape beyond individual path-component validation, and is exploitable with
@@ -73,9 +76,15 @@ pub mod from_tree {
             Find: gix_object::Find,
         {
             let _span = gix_trace::coarse!("gix_index::State::from_tree()");
+            let mut buf = Vec::new();
+            let root = objects.find_tree_iter(tree, &mut buf)?;
             let mut delegate = CollectEntries::new(options.validate);
-            let state = depthfirst::State::new(options.max_tree_depth);
-            let traversal = depthfirst(tree.to_owned(), state, &objects, &mut delegate);
+            let traversal = breadthfirst(
+                root,
+                breadthfirst::State::new(options.max_tree_depth),
+                &objects,
+                &mut delegate,
+            );
 
             if let Some((path, err)) = delegate.invalid_path.take() {
                 bail!(err.and_raise(message!("The path \"{path}\" is invalid").validation()));
@@ -91,7 +100,7 @@ pub mod from_tree {
                 invalid_path: _,
             } = delegate;
 
-            Ok(State {
+            let mut state = State {
                 object_hash: tree.kind(),
                 timestamp: filetime::FileTime::now(),
                 version: Version::V2,
@@ -105,7 +114,11 @@ pub mod from_tree {
                 fs_monitor: None,
                 offset_table_at_decode_time: false,
                 end_of_index_at_decode_time: false,
-            })
+            };
+            // The entries of a tree come before those of the trees within it, so they are put in the order of their paths,
+            // as Git does after reading a tree.
+            state.sort_entries();
+            Ok(state)
         }
     }
 

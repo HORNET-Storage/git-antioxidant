@@ -48,6 +48,9 @@ pub(super) mod function {
     ///
     /// Note that non-trees will be listed first, so the natural order of entries within a tree is lost.
     ///
+    /// The trees of each depth are passed to [`prefetch()`](gix_object::Find::prefetch()) before any of them is read, so a
+    /// store that fetches missing objects, like that of a partial clone, can get a whole depth in one request.
+    ///
     /// * `root`
     ///   * the tree to iterate in a nested fashion.
     /// * `state` - all state used for the iteration. If multiple iterations are performed, allocations can be minimized by reusing
@@ -103,6 +106,10 @@ pub(super) mod function {
             if trees_left_at_depth == 0 {
                 trees_left_at_depth = state.next.len();
                 depth += 1;
+                // All trees of the next depth are known now, so those that are missing can be fetched in one request.
+                if depth <= state.max_depth && !state.next.is_empty() {
+                    objects.prefetch(state.next.make_contiguous())?;
+                }
             }
             match state.next.pop_front() {
                 Some(oid) => {

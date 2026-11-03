@@ -37,6 +37,8 @@ repo-snapshot = [
     "dep:gix-ref",
     "dep:gix-shallow",
 ]
+## Open stores that lack every object at first and fetch them through a promisor, to test partial clones.
+promisor = ["dep:gix-object", "dep:gix-odb"]
 ## Enable support for SHA-1 fixture repositories and object IDs.
 sha1 = [
     "gix-hash/sha1",

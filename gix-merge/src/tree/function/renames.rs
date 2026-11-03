@@ -1136,4 +1136,11 @@ impl<O: gix_object::FindObjectOrHeader> diffcore::Blobs for MergeBlobs<'_, O> {
         };
         Ok((data, content))
     }
+
+    fn prefetch(&mut self, entries: &[diffcore::Entry<'_>]) -> Result {
+        let blob_ids: Vec<_> = entries.iter().map(|entry| entry.id.to_owned()).collect();
+        self.objects
+            .prefetch(&blob_ids)
+            .or_raise(|| message("Could not fetch the blobs whose similarity is estimated"))
+    }
 }

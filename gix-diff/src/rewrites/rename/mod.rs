@@ -76,6 +76,14 @@ pub trait Blobs {
 
     /// Return the data of the blob of `entry`, for which the empty `buf` may be used, along with how git treats it.
     fn content<'buf>(&mut self, entry: &Entry<'_>, buf: &'buf mut Vec<u8>) -> Result<(&'buf [u8], Content)>;
+
+    /// Say that the blobs of `entries` will be read soon, so that those that are missing, as in a partial clone, can be
+    /// fetched in one request. Each step of the pairing that compares files says so before it reads any, as git's
+    /// `basename_prefetch()` and `inexact_prefetch()` do. The default does nothing.
+    fn prefetch(&mut self, entries: &[Entry<'_>]) -> Result {
+        let _ = entries;
+        Ok(())
+    }
 }
 
 /// Options for [`detect()`].
@@ -361,24 +369,34 @@ impl<'a, 'b> State<'a, 'b> {
                 .map(|(destination, file)| (destination, file.entry)),
         );
 
-        for source in 0..self.sources.len() {
-            if self.source_is_paired[source] || !wanted(source) {
+        // Each source is compared with one destination at most, which is known before any of them is compared, so that
+        // the blobs of all of them can be fetched in one request.
+        let candidates: Vec<_> = (0..self.sources.len())
+            .filter(|&source| !self.source_is_paired[source] && wanted(source))
+            .filter_map(|source| {
+                let location = self.sources[source].entry.location;
+                let name = file_name(location);
+                let &unique_destination = destination_names.get(name)?;
+                let destination = match (source_names.get(name), unique_destination) {
+                    (Some(&Some(_)), Some(destination)) => Some(destination),
+                    _ => directories
+                        .as_deref()
+                        .and_then(|directories| directories.suggested_destination(location)),
+                };
+                destination.map(|destination| (source, destination))
+            })
+            .filter(|&(_, destination)| self.pairs[destination].is_none())
+            .collect();
+        self.prefetch(
+            candidates.iter().map(|&(source, _)| source),
+            candidates.iter().map(|&(_, destination)| destination),
+        )?;
+
+        for (source, destination) in candidates {
+            // The directory of more than one source may suggest the same destination, which the first pair takes.
+            if self.pairs[destination].is_some() {
                 continue;
             }
-            let location = self.sources[source].entry.location;
-            let name = file_name(location);
-            let Some(&unique_destination) = destination_names.get(name) else {
-                continue;
-            };
-            let destination = match (source_names.get(name), unique_destination) {
-                (Some(&Some(_)), Some(destination)) => Some(destination),
-                _ => directories
-                    .as_deref()
-                    .and_then(|directories| directories.suggested_destination(location)),
-            };
-            let Some(destination) = destination.filter(|&destination| self.pairs[destination].is_none()) else {
-                continue;
-            };
             let score = self.estimate(source, destination, min_score)?;
             if score >= min_score {
                 self.pair(source, destination, score, directories.as_deref_mut());
@@ -433,6 +451,7 @@ impl<'a, 'b> State<'a, 'b> {
         sources: &[usize],
         destinations: &[usize],
     ) -> Result<Vec<Option<Candidate>>> {
+        self.prefetch(sources.iter().copied(), destinations.iter().copied())?;
         let mut candidates = Vec::with_capacity(destinations.len() * CANDIDATES_PER_DESTINATION);
         for &destination in destinations {
             let destination_name = file_name(self.destinations[destination].entry.location);
@@ -454,6 +473,29 @@ impl<'a, 'b> State<'a, 'b> {
         // of their places among the candidates of a destination.
         candidates.sort_by(|a, b| by_preference(a.as_ref(), b.as_ref()));
         Ok(candidates)
+    }
+
+    /// Tell the [`Blobs`] that the blobs of `sources` and `destinations` will be compared, so that those that are missing
+    /// can be fetched in one request. Only the blobs of regular files are compared.
+    fn prefetch(
+        &mut self,
+        sources: impl IntoIterator<Item = usize>,
+        destinations: impl IntoIterator<Item = usize>,
+    ) -> Result {
+        let entries: Vec<_> = sources
+            .into_iter()
+            .map(|source| self.sources[source].entry)
+            .chain(
+                destinations
+                    .into_iter()
+                    .map(|destination| self.destinations[destination].entry),
+            )
+            .filter(|entry| entry.mode.is_blob())
+            .collect();
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.blobs.prefetch(&entries)
     }
 
     /// Estimate the similarity of `source` and `destination` as `estimate_similarity()` does, without reading files

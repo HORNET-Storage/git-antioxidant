@@ -163,6 +163,39 @@ fn from_tree_stops_at_trees_below_the_limit() -> gix_testtools::TestResult {
     Ok(())
 }
 
+/// A store that lacks the trees, as that of a partial clone does, is asked for the root tree as it's read, and then for
+/// all trees of each level in one request, and the index is the same as Git's.
+#[test]
+fn from_tree_fetches_missing_trees_a_level_at_a_time() -> TestResult {
+    let fixture = "make_index/v2_deeper_tree.sh";
+    let git_dir = scripted_fixture_read_only(fixture)?.join(".git");
+    let expected_state = gix_index::File::at(
+        git_dir.join("index"),
+        gix_testtools::object_hash(),
+        false,
+        Default::default(),
+    )?;
+    let tree_id = expected_state
+        .tree()
+        .filter(|tree| tree.num_entries.is_some())
+        .expect("`git commit` leaves a valid cache tree, whose root is the committed tree")
+        .id;
+    let objects_dir = gix_testtools::tempfile::tempdir()?;
+    let (odb, promisor) = gix_testtools::promisor::store(git_dir.join("objects"), objects_dir.path())?;
+
+    let actual_state = State::from_tree(&tree_id, &odb, Default::default())?;
+
+    compare_states(&actual_state, &expected_state, fixture);
+    let request_sizes: Vec<_> = promisor.requests().iter().map(Vec::len).collect();
+    assert_eq!(
+        request_sizes,
+        [1, 2, 3, 1],
+        "the root, then `d` and `sub`, then `d/nested`, `sub/b` and `sub/c` but not `sub/a`, which is the same tree as \
+         `d/nested`, and last `sub/c/d`"
+    );
+    Ok(())
+}
+
 #[test]
 fn new() {
     let state = State::new(gix_hash::Kind::Sha1);

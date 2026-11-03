@@ -19,6 +19,8 @@ use crate::tree::{
 /// * To obtain progress, implement it within the `delegate`.
 /// * Tree entries are expected to be ordered using [`tree-entry-comparison`][git_cmp_c] (the same [in Rust][git_cmp_rs])
 /// * it does a breadth first iteration as buffer space only fits two trees, the current one on the one we compare with.
+/// * the trees of each depth are passed to [`prefetch()`](gix_object::Find::prefetch()) before any of them is read, so a
+///   store that fetches missing objects, like that of a partial clone, can get a whole depth in one request.
 /// * does not do rename tracking but attempts to reduce allocations to zero (so performance is mostly determined
 ///   by the delegate implementation which should be as specific as possible. Rename tracking can be computed on top of the changes
 ///   received by the `delegate`.
@@ -59,6 +61,14 @@ where
                 if trees_left_at_depth == 0 {
                     trees_left_at_depth = state.trees.len();
                     depth += 1;
+                    // All trees of the next depth are known now, so those that are missing can be fetched in one request.
+                    if depth <= state.max_depth && !state.trees.is_empty() {
+                        state.tree_ids.clear();
+                        state
+                            .tree_ids
+                            .extend(state.trees.iter().flat_map(|(lhs, rhs, _)| lhs.iter().chain(rhs)));
+                        objects.prefetch(&state.tree_ids)?;
+                    }
                 }
                 if depth > state.max_depth && !state.trees.is_empty() {
                     return Err(gix_error::validation("exceeded maximum allowed tree depth").into());

@@ -397,6 +397,55 @@ mod breadthfirst {
         Ok(())
     }
 
+    /// A store that lacks the trees, as that of a partial clone does, is asked for all trees of a depth in one request
+    /// before any of them is read, and the traversal sees the same entries as with every tree present.
+    #[test]
+    fn missing_trees_are_fetched_a_depth_at_a_time() -> gix_testtools::TestResult {
+        let db = odb()?;
+        let mut buf = Vec::new();
+        let tree_id = db
+            .find_commit_iter(&hex_to_id("85df34aa34848b8138b2b3dcff5fb5c2b734e0ce"), &mut buf)?
+            .0
+            .tree_id()?;
+        let objects_dir = gix_testtools::tempfile::tempdir()?;
+        let (partial_db, promisor) = gix_testtools::promisor::store(
+            crate::util::fixture("make_traversal_repo_for_trees.sh")?
+                .join(".git")
+                .join("objects"),
+            objects_dir.path(),
+        )?;
+        let traverse = |objects: &gix_odb::Handle| -> gix_error::Result<Vec<tree::recorder::Entry>> {
+            let mut buf = Vec::new();
+            let mut recorder = tree::Recorder::default();
+            tree::breadthfirst(
+                db.find_tree_iter(&tree_id, &mut buf)?.0,
+                tree::breadthfirst::State::default(),
+                objects,
+                &mut recorder,
+            )?;
+            Ok(recorder.records)
+        };
+
+        assert_eq!(
+            traverse(&partial_db)?,
+            traverse(&db)?,
+            "the traversal sees the same entries whether the trees were missing or not"
+        );
+        assert_eq!(
+            promisor.requests(),
+            [
+                vec![
+                    hex_to_id("496d6428b9cf92981dc9495211e6e1120fb6f2ba"),
+                    hex_to_id("4277b6e69d25e5efa77c455340557b384a4c018a"),
+                    hex_to_id("70fb16fc77b03e16acb4a5b1a6caf79ba302919a"),
+                ],
+                vec![hex_to_id("5805b676e247eb9a8046ad0c4d249cd2fb2513df")],
+            ],
+            "the trees `d`, `e` and `f` are asked for in one request, and then `f/d`"
+        );
+        Ok(())
+    }
+
     #[test]
     fn filename_only() -> gix_testtools::TestResult {
         let db = odb()?;

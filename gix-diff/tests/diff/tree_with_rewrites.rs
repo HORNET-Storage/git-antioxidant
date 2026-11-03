@@ -414,6 +414,63 @@ fn rename_by_similarity() -> TestResult {
     Ok(())
 }
 
+/// A store that lacks the objects, as that of a partial clone does, is asked for the trees of each depth in one request,
+/// and then for the blobs that each step of rename tracking compares in one request, and the changes are the same as with
+/// every object present.
+#[test]
+fn missing_objects_are_fetched_a_batch_at_a_time() -> TestResult {
+    let options = Options {
+        location: Some(Location::Path),
+        rewrites: Some(Rewrites {
+            percentage: Some(0.6),
+            ..Default::default()
+        }),
+    };
+    let (expected, _) = collect_changes_opts("r2-ambiguous", "r3-simple", options.clone())?;
+    let (from, to, mut cache, _) = repo_with_trees("r2-ambiguous", "r3-simple")?;
+    let objects_dir = gix_testtools::tempfile::tempdir()?;
+    let (odb, promisor) = gix_testtools::promisor::store(repo_workdir()?.join(".git/objects"), objects_dir.path())?;
+
+    let mut changes = Vec::new();
+    gix_diff::tree_with_rewrites(
+        TreeRefIter::from_bytes(&from, gix_testtools::object_hash()),
+        TreeRefIter::from_bytes(&to, gix_testtools::object_hash()),
+        &mut cache,
+        &mut Default::default(),
+        &odb,
+        |change| -> gix_error::Result<_> {
+            changes.push(change.into_owned());
+            Ok(std::ops::ControlFlow::Continue(()))
+        },
+        options,
+    )?;
+
+    assert_eq!(
+        changes, expected,
+        "the changes are the same as with every object present"
+    );
+    let (mut tree_ids, mut blob_ids) = (Vec::new(), Vec::new());
+    for change in &expected {
+        match change {
+            Change::Modification {
+                previous_id,
+                entry_mode,
+                id,
+                ..
+            } if entry_mode.is_tree() => tree_ids.extend([*previous_id, *id]),
+            Change::Rewrite { source_id, id, .. } => blob_ids.extend([*source_id, *id]),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        promisor.requests(),
+        [tree_ids, blob_ids],
+        "the old and the new tree of `dir` are asked for in one request, and then the blobs of `dir/c` and \
+         `dir/c-moved`, whose similarity is estimated"
+    );
+    Ok(())
+}
+
 #[test]
 fn renames_by_similarity_with_limit() -> TestResult {
     let (changes, out) = collect_changes_opts(

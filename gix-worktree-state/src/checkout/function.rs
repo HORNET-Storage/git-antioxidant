@@ -54,6 +54,25 @@ fn checkout_inner<Find>(
 where
     Find: gix_object::Find + Send + Clone,
 {
+    // As Git does in a partial clone, fetch the blobs of all files and links to write at once, before writing any.
+    let blob_ids: Vec<_> = index
+        .entries()
+        .iter()
+        .filter(|entry| {
+            !entry.flags.contains(gix_index::entry::Flags::SKIP_WORKTREE)
+                && matches!(
+                    entry.mode,
+                    gix_index::entry::Mode::FILE
+                        | gix_index::entry::Mode::FILE_EXECUTABLE
+                        | gix_index::entry::Mode::SYMLINK
+                )
+        })
+        .map(|entry| entry.id)
+        .collect();
+    objects
+        .prefetch(&blob_ids)
+        .or_raise(|| message("Could not fetch the blobs of the files to check out"))?;
+
     let num_files = files.counter();
     let num_bytes = bytes.counter();
     let dir = dir.into();

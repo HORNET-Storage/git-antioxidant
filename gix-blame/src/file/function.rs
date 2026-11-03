@@ -939,6 +939,13 @@ impl<O: gix_object::FindObjectOrHeader> gix_diff::rewrites::rename::Blobs for Re
         };
         Ok((data, content))
     }
+
+    fn prefetch(&mut self, entries: &[gix_diff::rewrites::rename::Entry<'_>]) -> Result {
+        let blob_ids: Vec<_> = entries.iter().map(|entry| entry.id.to_owned()).collect();
+        self.objects
+            .prefetch(&blob_ids)
+            .or_raise(|| message("Could not fetch the blobs whose similarity is estimated"))
+    }
 }
 
 /// Find the changes from the blob `previous_oid` in the parent to the blob `oid` in the suspect. Both are compared line

@@ -81,6 +81,8 @@ pub struct State {
     /// `core.maxTreeDepth` makes them fail in Git.
     pub max_depth: usize,
     trees: VecDeque<TreeInfoTuple>,
+    /// The trees of the next depth, to fetch those that are missing in one request.
+    tree_ids: Vec<ObjectId>,
     change_id: visit::ChangeId,
 }
 
@@ -100,6 +102,7 @@ impl State {
             buf2: Vec::new(),
             max_depth,
             trees: VecDeque::new(),
+            tree_ids: Vec::new(),
             change_id: Default::default(),
         }
     }
