@@ -171,6 +171,19 @@ impl Checker {
         self.gitmodules.found != self.gitmodules.done || self.gitattributes.found != self.gitattributes.done
     }
 
+    /// The `.gitmodules` and `.gitattributes` blobs that checked trees named and that weren't checked yet, in the order
+    /// of their IDs: those that [`finish()`](Self::finish()) would read.
+    ///
+    /// A client that downloads objects uses it to download these blobs with the trees that name them, so that the trees
+    /// can be stored, as Git's `index-pack --fsck-objects` refuses a tree whose `.gitattributes` it can't read.
+    pub fn queued_blobs(&self) -> Vec<ObjectId> {
+        let mut queued = self.gitmodules.pending();
+        queued.extend(self.gitattributes.pending());
+        queued.sort();
+        queued.dedup();
+        queued
+    }
+
     /// Read the queued `.gitmodules` and `.gitattributes` blobs that weren't checked yet from `objects` and check
     /// them, as Git's `fsck_finish()` does, reporting those that are missing or aren't blobs. This empties the queues.
     pub fn finish(&mut self, objects: &impl gix_object::Find) -> Result<Outcome> {

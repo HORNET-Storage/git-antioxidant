@@ -1,5 +1,5 @@
 use gix_object::Kind::Blob;
-use gix_pack::data::delta::{Index, encode};
+use gix_pack::data::delta::{Index, apply, decode_header_size, encode};
 use gix_testtools::TestResult;
 
 use crate::data::delta::{Packed, Rng, assert_pack_holds};
@@ -17,6 +17,37 @@ fn edited_text_is_mostly_copied() -> TestResult {
         target.len()
     );
     assert_pack_holds(&[Packed::whole(Blob, &source), Packed::delta(Blob, &target, 0, delta)])
+}
+
+#[test]
+fn deltas_are_read_by_their_sizes_and_applied_to_their_base() -> TestResult {
+    let mut rng = Rng(9);
+    let source = rng.text(300);
+    let target = rng.edit_lines(&source);
+    let delta = encode(&source, &target).expect("short enough to be indexed");
+
+    let (base_size, base_len) = decode_header_size(&delta)?;
+    let (size, len) = decode_header_size(&delta[base_len..])?;
+    assert_eq!((base_size, size), (source.len() as u64, target.len() as u64));
+    let instructions = &delta[base_len + len..];
+    let mut object = vec![0; target.len()];
+    apply(&source, &mut object, instructions)?;
+    assert_eq!(object, target);
+
+    let mut longer = vec![0; target.len() + 1];
+    assert!(
+        apply(&source, &mut longer, instructions).is_err(),
+        "the instructions must fill the object exactly"
+    );
+    assert!(
+        apply(&source[..source.len() / 2], &mut object, instructions).is_err(),
+        "copies can't reach beyond the base"
+    );
+    assert!(
+        decode_header_size(&[0x80, 0x80]).is_err(),
+        "a truncated size is refused"
+    );
+    Ok(())
 }
 
 #[test]

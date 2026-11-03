@@ -21,8 +21,12 @@ fn corrupt(message: &'static str) -> gix_error::Message {
 }
 
 /// Given the decompressed pack delta `d`, decode a size in bytes (either the base object size or the result object size)
+/// and return it with the number of bytes it took.
+///
+/// A delta starts with two such sizes, that of its base and that of the object it makes, followed by the instructions
+/// that [`apply()`] follows.
 /// Equivalent to [this canonical git function](https://github.com/git/git/blob/311531c9de557d25ac087c1637818bd2aad6eb3a/delta.h#L89)
-pub(crate) fn decode_header_size(d: &[u8]) -> Result<(u64, usize)> {
+pub fn decode_header_size(d: &[u8]) -> Result<(u64, usize)> {
     let mut shift = 0;
     let mut size = 0u64;
     let mut consumed = 0;
@@ -40,7 +44,12 @@ pub(crate) fn decode_header_size(d: &[u8]) -> Result<(u64, usize)> {
     Err(corrupt("delta header size is truncated").raise())
 }
 
-pub(crate) fn apply(base: &[u8], mut target: &mut [u8], data: &[u8]) -> Result {
+/// Make an object from `base` by following the delta instructions `data`, which come after the two sizes that
+/// [`decode_header_size()`] decodes, and write it into `target`, which must be as long as the object.
+///
+/// It is an error if an instruction copies from beyond `base`, if the instructions are truncated or reserved, or if
+/// they don't fill `target` exactly.
+pub fn apply(base: &[u8], mut target: &mut [u8], data: &[u8]) -> Result {
     fn next_byte(data: &[u8], i: &mut usize) -> Result<u8> {
         let byte = *data
             .get(*i)

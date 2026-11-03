@@ -494,10 +494,16 @@ fn blobs_named_by_trees_stay_queued_until_they_are_checked() -> TestResult {
     assert_eq!(checker.check(&tree, Kind::Tree, &data), Outcome::default());
     assert!(checker.has_queued_checks());
     assert_eq!(
+        checker.queued_blobs(),
+        [gitmodules, gitattributes],
+        "in the order of their IDs"
+    );
+    assert_eq!(
         checker.check(&gitmodules, Kind::Blob, b"[submodule \"a\"]\n\tpath = a\n"),
         Outcome::default()
     );
     assert!(checker.has_queued_checks(), "the `.gitattributes` blob is still queued");
+    assert_eq!(checker.queued_blobs(), [gitattributes]);
 
     let outcome = checker.finish(&Pack(HashMap::new()))?;
     assert_eq!(
@@ -511,6 +517,7 @@ fn blobs_named_by_trees_stay_queued_until_they_are_checked() -> TestResult {
     );
     assert!(outcome.failed);
     assert!(!checker.has_queued_checks(), "finish() empties the queues");
+    assert!(checker.queued_blobs().is_empty());
     Ok(())
 }
 
