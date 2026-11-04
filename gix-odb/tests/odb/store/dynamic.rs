@@ -742,6 +742,34 @@ fn exists_without_refresh() {
     );
 }
 
+#[test]
+fn refresh_finds_the_packs_added_since_for_checks_that_dont_refresh() -> gix_testtools::TestResult {
+    let tmp = gix_testtools::tempfile::tempdir()?;
+    let pack_dir = tmp.path().join("objects/pack");
+    std::fs::create_dir_all(&pack_dir)?;
+    let handle = gix_odb::at(tmp.path().join("objects"), gix_hash::Kind::Sha1)?;
+    let id = hex_to_id("dd25c539efbb0ab018caa4cda2d133285634e9b5");
+    assert!(!handle.exists_without_refresh(&id), "the pack directory is empty");
+
+    gix_testtools::copy_recursively_into_existing_dir(fixture_path("objects/pack"), &pack_dir)?;
+    assert!(
+        !handle.exists_without_refresh(&id),
+        "a check that doesn't refresh doesn't see the packs that were added since"
+    );
+    let num_refreshes = handle.store_ref().metrics().num_refreshes;
+    handle.refresh()?;
+    assert_eq!(
+        handle.store_ref().metrics().num_refreshes,
+        num_refreshes + 1,
+        "the object directories are read once"
+    );
+    assert!(
+        handle.exists_without_refresh(&id),
+        "and the checks that follow see what they hold"
+    );
+    Ok(())
+}
+
 fn assert_all_indices_loaded(handle: &gix_odb::Handle, num_refreshes: usize, open_reachable_indices: usize) {
     assert_eq!(
         handle.store_ref().metrics(),

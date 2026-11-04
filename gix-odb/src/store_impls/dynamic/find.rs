@@ -364,9 +364,19 @@ where
     ///
     /// Use it to avoid writing objects that already exist. A new object always misses, and in the default refresh
     /// mode each miss lists the pack directory again, which is slow with many packs. Here a miss costs at most a
-    /// redundant write.
+    /// redundant write. To check many objects that may be missing, [`refresh()`](Self::refresh()) once first.
     pub fn exists_without_refresh(&self, id: &gix_hash::oid) -> bool {
         self.contains_with_refresh_mode(id, super::RefreshMode::Never)
+    }
+
+    /// Read the object directories again, as a lookup that misses does in the default [refresh mode](super::RefreshMode),
+    /// so that the objects stored since the last refresh are found, whatever this handle's refresh mode is.
+    ///
+    /// Use it once before checking many objects that may be missing with
+    /// [`exists_without_refresh()`](Self::exists_without_refresh()), rather than having each miss read the directories
+    /// again.
+    pub fn refresh(&self) -> Result<()> {
+        self.reread_object_directories(&mut self.snapshot.borrow_mut())
     }
 
     fn contains_with_refresh_mode(&self, id: &gix_hash::oid, refresh_mode: super::RefreshMode) -> bool {
