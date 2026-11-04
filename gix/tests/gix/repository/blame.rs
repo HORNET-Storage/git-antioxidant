@@ -3,6 +3,33 @@ use gix_testtools::TestResult;
 use std::num::NonZero;
 
 #[test]
+fn stops_at_the_shallow_boundary() -> TestResult {
+    let (repo, _tmp) = crate::repo_rw("make_blame_repo.sh")?;
+    let head = repo.head_id()?.detach();
+    let parent = repo
+        .find_commit(head)?
+        .parent_ids()
+        .next()
+        .expect("the fixture's last commit has a parent")
+        .detach();
+    std::fs::write(repo.git_dir().join("shallow"), format!("{parent}\n"))?;
+
+    let outcome = repo.blame_file("simple.txt".into(), head, Default::default())?;
+
+    let blamed: Vec<_> = outcome
+        .entries
+        .iter()
+        .map(|entry| (entry.commit_id, entry.len.get()))
+        .collect();
+    assert_eq!(
+        blamed,
+        [(parent, 3), (head, 1)],
+        "the lines older than the shallow commit are blamed on it, as Git blames them"
+    );
+    Ok(())
+}
+
+#[test]
 fn simple() -> TestResult {
     let repo = crate::named_repo("make_blame_repo.sh")?;
 

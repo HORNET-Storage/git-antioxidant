@@ -9,6 +9,9 @@ impl Repository {
     /// corresponds to a hunk of consecutive lines of the file at `suspect:<file_path>` that got
     /// introduced by a specific commit.
     ///
+    /// In a shallow repository, the walk stops at the shallow boundary, as Git's does: the lines that are older than a
+    /// commit there are blamed on it.
+    ///
     /// For details, see the documentation of [`gix_blame::file()`].
     pub fn blame_file(
         &self,
@@ -39,7 +42,7 @@ impl Repository {
         };
 
         let outcome = gix_blame::file(
-            &self.objects,
+            crate::shallow::Roots::new(self)?,
             Start::Commit(suspect.into()),
             cache,
             &mut resource_cache,

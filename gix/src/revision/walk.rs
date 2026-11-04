@@ -1,8 +1,7 @@
 use gix_hash::ObjectId;
-use gix_object::{Find, WriteTo};
 pub use gix_traverse::commit::simple::CommitTimeOrder;
 
-use crate::{Repository, Result, error::ResultExt, ext::ObjectIdExt, revision};
+use crate::{Repository, Result, ext::ObjectIdExt, revision};
 
 /// Specify how to sort commits during a [revision::Walk] traversal.
 ///
@@ -296,11 +295,8 @@ impl<'repo> Platform<'repo> {
             hidden,
         } = self;
         boundary.sort();
-        let objects = Objects {
-            repo,
-            shallow: repo.shallow_commits()?,
-        };
-        let commit_graph = if repo.has_object_replacements() || objects.shallow.is_some() {
+        let objects = crate::shallow::Roots::new(repo)?;
+        let commit_graph = if repo.has_object_replacements() || objects.is_shallow() {
             None
         } else if use_commit_graph.map_or_else(|| repo.config.may_use_commit_graph(), Ok)? {
             commit_graph.or_else(|| repo.commit_graph().ok())
@@ -341,45 +337,6 @@ impl<'repo> Platform<'repo> {
     /// to greatly speed up performance if the returned id is supposed to be looked up right after.
     pub fn all(self) -> Result<revision::Walk<'repo>> {
         self.selected(|_| true)
-    }
-}
-
-// Make shallow commits roots for both visible traversal and hidden-ancestor painting.
-struct Objects<'repo> {
-    repo: &'repo Repository,
-    shallow: Option<crate::shallow::Commits>,
-}
-
-impl Find for Objects<'_> {
-    fn try_find<'a>(&self, id: &gix_hash::oid, buffer: &'a mut Vec<u8>) -> Result<Option<gix_object::Data<'a>>> {
-        if self
-            .shallow
-            .as_ref()
-            .is_none_or(|commits| commits.binary_search(&id.to_owned()).is_err())
-        {
-            return self.repo.objects.try_find(id, buffer);
-        }
-        let Some(data) = self.repo.objects.try_find(id, buffer)? else {
-            return Ok(None);
-        };
-        let (kind, object_hash) = (data.kind, data.object_hash);
-        if kind.is_commit() {
-            let mut commit = gix_object::CommitRef::from_bytes(data.data, object_hash)?;
-            commit.parents.clear();
-            let mut shallow_data = Vec::new();
-            commit.write_to(&mut shallow_data).or_error()?;
-            drop(commit);
-            *buffer = shallow_data;
-        }
-        Ok(Some(gix_object::Data {
-            kind,
-            object_hash,
-            data: buffer,
-        }))
-    }
-
-    fn prefetch(&self, ids: &[gix_hash::ObjectId]) -> Result<()> {
-        self.repo.objects.prefetch(ids)
     }
 }
 
