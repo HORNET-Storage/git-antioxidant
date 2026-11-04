@@ -60,7 +60,7 @@ criterion = "0.8.2"
 insta = "1.46.3"
 gix-worktree = { path = ".", features = ["add", "remove"] }
 gix-hash = { path = "../gix-hash", features = ["sha1", "sha256"] }
-gix-testtools = { path = "../tests/tools", default-features = false, features = ["sha1", "sha256"] }
+gix-testtools = { path = "../tests/tools", default-features = false, features = ["sha1", "sha256", "promisor"] }
 gix-odb = { path = "../gix-odb", features = ["sha1", "sha256"] }
 gix-discover = { path = "../gix-discover" }
 

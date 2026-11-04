@@ -17,7 +17,7 @@ impl Repository {
     ///
     /// The platform can be used to set up resources and finally perform a merge among blobs.
     ///
-    /// Note that the current index is used for attribute queries.
+    /// Note that the current index, or the tree of `HEAD` if there is no index file, is used for attribute queries.
     ///
     /// As in Git, `core.bigFileThreshold` doesn't apply to merges. Blobs larger than
     /// [`MAX_TEXT_SIZE`](gix_merge::blob::platform::builtin_merge::MAX_TEXT_SIZE) aren't loaded: the builtin drivers merge
@@ -26,7 +26,6 @@ impl Repository {
         &self,
         worktree_roots: gix_merge::blob::pipeline::WorktreeRoots,
     ) -> Result<gix_merge::blob::Platform> {
-        let index = self.index_or_load_from_head_or_empty()?;
         let mode = {
             let renormalize = tree::Merge::RENORMALIZE
                 .enrich_error(self.config.resolved.boolean(tree::Merge::RENORMALIZE))
@@ -38,16 +37,7 @@ impl Repository {
                 gix_merge::blob::pipeline::Mode::ToGit
             }
         };
-        let attrs = self
-            .attributes_only(
-                &index,
-                if worktree_roots.is_unset() {
-                    gix_worktree::stack::state::attributes::Source::IdMapping
-                } else {
-                    gix_worktree::stack::state::attributes::Source::WorktreeThenIdMapping
-                },
-            )?
-            .inner;
+        let attrs = self.blob_attributes(!worktree_roots.is_unset())?.inner;
         let filter = gix_filter::Pipeline::new(
             self.command_context()?,
             self.object_hash(),

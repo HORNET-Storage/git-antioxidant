@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use bstr::{BStr, ByteSlice};
 use gix_glob::pattern::Case;
-use gix_object::FindExt;
+use gix_hash::{ObjectId, oid};
+use gix_object::{FindExt, tree::EntryKind};
 
 use crate::{
     PathIdMapping, Stack,
@@ -13,7 +14,7 @@ use crate::{
 #[derive(Default, Clone, Copy, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Statistics {
-    /// Amount of patterns buffers read from the index.
+    /// Amount of patterns buffers read from the index or a tree.
     pub patterns_buffers: usize,
     /// Amount of pattern files read from disk.
     pub pattern_files: usize,
@@ -26,8 +27,7 @@ pub struct Statistics {
 /// To Retrieve attribute files from id mappings, see
 /// [State::id_mappings_from_index()][crate::stack::State::id_mappings_from_index()].
 ///
-/// These mappings are typically produced from an index.
-/// If a tree should be the source, build an attribute list from a tree instead, or convert a tree to an index.
+/// These mappings are typically produced from an index. To read the files of a tree instead, use [`Source::Tree`].
 ///
 #[derive(Default, Debug, Clone, Copy)]
 pub enum Source {
@@ -44,12 +44,21 @@ pub enum Source {
     /// This is typically used when *checking in* files, and it's possible for sparse worktrees not to have a `.gitattribute` file
     /// checked out even though it's available in the index.
     WorktreeThenIdMapping,
+    /// Read only from the tree with this id, as Git does when `attr.tree` names one, and neither from the id mappings nor
+    /// from the worktree.
+    ///
+    /// The trees are read a directory at a time as paths in them are looked up, so only the trees on those paths need to
+    /// be present, as in a partial clone that fetches the others when they are read.
+    Tree(ObjectId),
 }
 
 impl Source {
     /// Returns non-worktree variants of `self` if `is_bare` is true.
     pub fn adjust_for_bare(self, is_bare: bool) -> Self {
-        if is_bare { Source::IdMapping } else { self }
+        match self {
+            Source::IdMappingThenWorktree | Source::WorktreeThenIdMapping if is_bare => Source::IdMapping,
+            _ => self,
+        }
     }
 }
 
@@ -95,7 +104,12 @@ impl Attributes {
         stats: &mut Statistics,
     ) -> std::io::Result<()> {
         let attr_path_relative = gix_path::join_bstr_unix_pathsep(rela_dir, ".gitattributes");
-        let attr_file_in_index = id_mappings.binary_search_by(|t| t.0.as_bstr().cmp(attr_path_relative.as_ref()));
+        let attr_file_in_index = || {
+            id_mappings
+                .binary_search_by(|t| t.0.as_bstr().cmp(attr_path_relative.as_ref()))
+                .ok()
+                .map(|idx| id_mappings[idx].1)
+        };
         // Git does not follow symbolic links as per documentation.
         let no_follow_symlinks = false;
         let read_macros_as_dir_is_root = root == dir;
@@ -103,21 +117,16 @@ impl Attributes {
         let mut added = false;
         match self.source {
             Source::IdMapping | Source::IdMappingThenWorktree => {
-                if let Ok(idx) = attr_file_in_index {
-                    let blob = objects
-                        .find_blob(&id_mappings[idx].1, buf)
-                        .map_err(std::io::Error::other)?;
-                    let attr_path =
-                        gix_path::from_bstring(attr_path_relative.into_owned()).map_err(std::io::Error::other)?;
-                    self.stack.add_patterns_buffer(
-                        blob.data,
-                        attr_path,
-                        Some(Path::new("")),
-                        &mut self.collection,
+                if let Some(id) = attr_file_in_index() {
+                    self.add_patterns_blob(
+                        &id,
+                        attr_path_relative.as_ref(),
+                        buf,
+                        objects,
                         read_macros_as_dir_is_root,
+                        stats,
                     )?;
                     added = true;
-                    stats.patterns_buffers += 1;
                 }
                 if !added && matches!(self.source, Source::IdMappingThenWorktree) {
                     added = self.stack.add_patterns_file(
@@ -143,21 +152,29 @@ impl Attributes {
                 )?;
                 stats.pattern_files += usize::from(added);
                 stats.tried_pattern_files += 1;
-                if let Some(idx) = attr_file_in_index.ok().filter(|_| !added) {
-                    let blob = objects
-                        .find_blob(&id_mappings[idx].1, buf)
-                        .map_err(std::io::Error::other)?;
-                    let attr_path =
-                        gix_path::from_bstring(attr_path_relative.into_owned()).map_err(std::io::Error::other)?;
-                    self.stack.add_patterns_buffer(
-                        blob.data,
-                        attr_path,
-                        Some(Path::new("")),
-                        &mut self.collection,
+                if let Some(id) = attr_file_in_index().filter(|_| !added) {
+                    self.add_patterns_blob(
+                        &id,
+                        attr_path_relative.as_ref(),
+                        buf,
+                        objects,
                         read_macros_as_dir_is_root,
+                        stats,
                     )?;
                     added = true;
-                    stats.patterns_buffers += 1;
+                }
+            }
+            Source::Tree(tree) => {
+                if let Some(id) = attributes_file_in_tree(&tree, rela_dir, objects, buf)? {
+                    self.add_patterns_blob(
+                        &id,
+                        attr_path_relative.as_ref(),
+                        buf,
+                        objects,
+                        read_macros_as_dir_is_root,
+                        stats,
+                    )?;
+                    added = true;
                 }
             }
         }
@@ -186,6 +203,24 @@ impl Attributes {
         Ok(())
     }
 
+    /// Add the patterns of the `.gitattributes` blob `id`, the file at `path` relative to the root.
+    fn add_patterns_blob(
+        &mut self,
+        id: &oid,
+        path: &BStr,
+        buf: &mut Vec<u8>,
+        objects: &dyn gix_object::Find,
+        read_macros: bool,
+        stats: &mut Statistics,
+    ) -> std::io::Result<()> {
+        let blob = objects.find_blob(id, buf).map_err(std::io::Error::other)?;
+        let path = gix_path::from_bstring(path.to_owned()).map_err(std::io::Error::other)?;
+        self.stack
+            .add_patterns_buffer(blob.data, path, Some(Path::new("")), &mut self.collection, read_macros)?;
+        stats.patterns_buffers += 1;
+        Ok(())
+    }
+
     pub(crate) fn matching_attributes(
         &self,
         relative_path: &BStr,
@@ -204,6 +239,35 @@ impl Attributes {
         });
         has_match
     }
+}
+
+/// Return the id of the `.gitattributes` file in the directory `rela_dir` of `tree`, reading only the trees on the way
+/// to it, or `None` if there is no such directory or file. As with the id mappings of an index, only a regular file
+/// counts.
+fn attributes_file_in_tree(
+    tree: &oid,
+    rela_dir: &BStr,
+    objects: &dyn gix_object::Find,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<ObjectId>> {
+    let mut tree = tree.to_owned();
+    for name in rela_dir.split(|b| *b == b'/').filter(|name| !name.is_empty()) {
+        let directory = objects
+            .find_tree(&tree, buf)
+            .map_err(std::io::Error::other)?
+            .bisect_entry(name.as_bstr(), true)
+            .map(|entry| entry.oid.to_owned());
+        match directory {
+            Some(id) => tree = id,
+            None => return Ok(None),
+        }
+    }
+    Ok(objects
+        .find_tree(&tree, buf)
+        .map_err(std::io::Error::other)?
+        .bisect_entry(".gitattributes".into(), false)
+        .filter(|entry| entry.mode.kind() == EntryKind::Blob)
+        .map(|entry| entry.oid.to_owned()))
 }
 
 /// Attribute matching specific methods

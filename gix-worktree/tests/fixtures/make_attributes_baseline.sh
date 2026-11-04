@@ -15,6 +15,12 @@ function baseline() {
     GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=$PWD/user.attributes check-attr info test -- "$1"
     echo
   } >> baseline.selected
+
+  {
+    echo "$1"
+    GIT_ATTR_NOSYSTEM=1 git --attr-source=HEAD -c core.attributesFile=$PWD/user.attributes check-attr -a "$1"
+    echo
+  } >> baseline.tree
 }
 
 
@@ -56,6 +62,7 @@ function baseline() {
 	) > user.attributes
 
 	git add . && git commit -qm c1
+	git rev-parse HEAD^{tree} > head-tree.hex
 	(
 		echo "global test=global"
 		echo "* info=attributes"

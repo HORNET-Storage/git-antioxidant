@@ -1,5 +1,10 @@
+use std::path::Path;
+
 use bstr::ByteSlice;
 use gix_attributes::search::Outcome;
+use gix_glob::pattern::Case;
+use gix_hash::ObjectId;
+use gix_object::FindExt;
 use gix_testtools::TestResult;
 use gix_worktree::stack::state;
 
@@ -72,6 +77,96 @@ fn baseline() -> TestResult {
     }
 
     Ok(())
+}
+
+#[test]
+fn a_tree_source_reads_attributes_as_git_does_from_that_tree() -> TestResult {
+    let base = crate::scripted_fixture_read_only("make_attributes_baseline.sh")?.join("basics");
+    let objects = gix_odb::at(base.join(".git").join("objects"), gix_testtools::object_hash())?;
+    let mut cache = head_tree_stack(&base, probe_case()?)?;
+
+    let mut actual = cache.attribute_matches();
+    let input = std::fs::read(base.join("baseline.tree"))?;
+    for (rela_path, expected) in (baseline::Expectations { lines: input.lines() }) {
+        let entry = cache.at_entry(rela_path, None, &objects)?;
+        let has_match = entry.matching_attributes(&mut actual);
+
+        assert_eq!(
+            has_match,
+            !expected.is_empty(),
+            "matches are reported when git reports them, too"
+        );
+        let actual: Vec<_> = actual
+            .iter()
+            .filter_map(|m| (!m.assignment.state.is_unspecified()).then_some(m.assignment))
+            .collect();
+        assert_eq!(actual, expected, "we have the same matches: {rela_path:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tree_source_reads_only_the_trees_on_the_paths_it_looks_up() -> TestResult {
+    let base = crate::scripted_fixture_read_only("make_attributes_baseline.sh")?.join("basics");
+    let complete_objects = base.join(".git").join("objects");
+    let tmp = gix_testtools::tempfile::tempdir()?;
+    let (objects, promisor) = gix_testtools::promisor::store(&complete_objects, tmp.path().join("objects"))?;
+    let mut cache = head_tree_stack(&base, Case::Sensitive)?;
+
+    let mut matches = cache.attribute_matches();
+    assert!(
+        cache.at_entry("a/g", None, &objects)?.matching_attributes(&mut matches),
+        "the attributes of `a/.gitattributes` apply"
+    );
+
+    let complete = gix_odb::at(complete_objects, gix_testtools::object_hash())?;
+    let mut buf = Vec::new();
+    let mut entry = |tree: &ObjectId, name: &str, is_dir: bool| -> crate::Result<ObjectId> {
+        Ok(complete
+            .find_tree(tree, &mut buf)?
+            .bisect_entry(name.into(), is_dir)
+            .expect("the fixture has this entry")
+            .oid
+            .to_owned())
+    };
+    let root = head_tree(&base)?;
+    let a = entry(&root, "a", true)?;
+    assert_eq!(
+        promisor.requests(),
+        [
+            vec![root],
+            vec![entry(&root, ".gitattributes", false)?],
+            vec![a],
+            vec![entry(&a, ".gitattributes", false)?],
+        ],
+        "the trees of the root and of `a` are read with their `.gitattributes` files, but not the tree of `a/b`"
+    );
+    Ok(())
+}
+
+/// A stack that reads the `.gitattributes` files of the tree of `HEAD` in the fixture at `base`, along with the global
+/// attributes and those of `.git/info/attributes`, which Git reads as well, and with a worktree that doesn't exist.
+fn head_tree_stack(base: &Path, case: Case) -> crate::Result<gix_worktree::Stack> {
+    let mut buf = Vec::new();
+    let mut collection = gix_attributes::search::MetadataCollection::default();
+    let attributes = state::Attributes::new(
+        gix_attributes::Search::new_globals([base.join("user.attributes")], &mut buf, &mut collection)?,
+        Some(base.join(".git").join("info").join("attributes")),
+        state::attributes::Source::Tree(head_tree(base)?),
+        collection,
+    );
+    Ok(gix_worktree::Stack::new(
+        base.join("does-not-exist"),
+        gix_worktree::stack::State::AttributesStack(attributes),
+        case,
+        buf,
+        Vec::new(),
+    ))
+}
+
+/// The id of the tree of `HEAD` in the fixture at `base`.
+fn head_tree(base: &Path) -> crate::Result<ObjectId> {
+    Ok(ObjectId::from_hex(std::fs::read(base.join("head-tree.hex"))?.trim())?)
 }
 
 fn assert_references(out: &Outcome) {

@@ -12,29 +12,36 @@ impl Repository {
     /// be represented by its own worktree root. `.gitattributes` are automatically read from the worktree if at least
     /// one worktree is present.
     ///
-    /// Note that attributes will always be obtained from the current `HEAD` index even if the resources being diffed
-    /// might live in another tree. Further, if one of the `worktree_roots` are set, attributes will also be read from
-    /// the worktree. Otherwise, it will be skipped and attributes are read from the index tree instead.
+    /// Note that attributes will always be obtained from the current index, or from the tree of `HEAD` if there is no
+    /// index file, even if the resources being diffed might live in another tree. Further, if one of the `worktree_roots`
+    /// are set, attributes will also be read from the worktree. Otherwise, it will be skipped, and the trees of `HEAD`
+    /// are read only on the paths whose attributes are looked up.
     pub fn diff_resource_cache(
         &self,
         mode: gix_diff::blob::pipeline::Mode,
         worktree_roots: gix_diff::blob::pipeline::WorktreeRoots,
     ) -> Result<gix_diff::blob::Platform> {
-        let index = self.index_or_load_from_head_or_empty()?;
-        crate::diff::resource_cache(
-            self,
-            mode,
-            self.attributes_only(
-                &index,
-                if worktree_roots.is_unset() {
-                    gix_worktree::stack::state::attributes::Source::IdMapping
-                } else {
-                    gix_worktree::stack::state::attributes::Source::WorktreeThenIdMapping
-                },
-            )?
-            .inner,
-            worktree_roots,
-        )
+        let attributes = self.blob_attributes(!worktree_roots.is_unset())?;
+        crate::diff::resource_cache(self, mode, attributes.inner, worktree_roots)
+    }
+
+    /// The attributes of the blobs of diffs and merges: those of the `.gitattributes` files in the worktree first if
+    /// `from_worktree` is true, then those in the index. Without an index file, the tree of `HEAD` takes its place, and
+    /// unless the worktree is read too, only its trees on the paths whose attributes are looked up are read.
+    pub(crate) fn blob_attributes(&self, from_worktree: bool) -> Result<crate::AttributeStack<'_>> {
+        use gix_worktree::stack::state::attributes::Source;
+        if from_worktree {
+            let index = self.index_or_load_from_head_or_empty()?;
+            return self.attributes_only(&index, Source::WorktreeThenIdMapping);
+        }
+        if let Some(index) = self.try_index()? {
+            return self.attributes_only(&index, Source::IdMapping);
+        }
+        let source = match self.head()?.id() {
+            Some(id) => Source::Tree(id.object()?.peel_to_commit()?.tree_id()?.detach()),
+            None => Source::IdMapping,
+        };
+        self.attributes_only(&gix_index::State::new(self.object_hash()), source)
     }
 
     /// Produce the changes that would need to be applied to `old_tree` to create `new_tree`.
