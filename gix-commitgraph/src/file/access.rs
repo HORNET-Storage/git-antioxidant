@@ -3,9 +3,11 @@ use std::{
     path::Path,
 };
 
+use gix_error::{Result, bail};
+
 use crate::{
     File,
-    file::{self, COMMIT_DATA_ENTRY_SIZE_SANS_HASH, commit::Commit},
+    file::{self, COMMIT_DATA_ENTRY_SIZE_SANS_HASH, GENERATION_DATA_OVERFLOW_MASK, commit::Commit},
 };
 
 /// Access
@@ -130,6 +132,52 @@ impl File {
     /// Returns the byte slice for this file's entire Extra Edge List (EDGE) chunk.
     pub(crate) fn extra_edges_data(&self) -> Option<&[u8]> {
         Some(&self.data[self.extra_edges_list_range.clone()?])
+    }
+
+    /// Whether this file has a GDA2 chunk with an entry for each commit, from which Git reads corrected commit dates.
+    pub(crate) fn has_generation_data(&self) -> bool {
+        self.generation_data_offset.is_some()
+    }
+
+    /// The corrected commit date of the commit at `pos` as Git's `fill_commit_graph_info()` reads it: the commit date
+    /// stored in its 34 bits plus the offset in the GDA2 chunk, or in the GDO2 chunk if the GDA2 entry points there.
+    ///
+    /// `None` if this file has no GDA2 chunk. A GDA2 entry pointing past the GDO2 chunk is corruption.
+    pub(crate) fn corrected_commit_date(&self, pos: file::Position) -> Result<Option<u64>> {
+        let Some(start) = self.generation_data_offset else {
+            return Ok(None);
+        };
+        let index = usize::try_from(pos.0).expect("an architecture able to hold 32 bits of integer");
+        let offset = u32::from_be_bytes(
+            self.data[start + 4 * index..][..4]
+                .try_into()
+                .expect("the GDA2 chunk holds one entry per commit"),
+        );
+        let offset = if offset & GENERATION_DATA_OVERFLOW_MASK == 0 {
+            u64::from(offset)
+        } else {
+            let overflow = usize::try_from(offset ^ GENERATION_DATA_OVERFLOW_MASK)
+                .expect("an architecture able to hold 32 bits of integer");
+            let entry = self.generation_data_overflow_range.clone().and_then(|range| {
+                range
+                    .start
+                    .checked_add(overflow.checked_mul(8)?)
+                    .filter(|entry| entry + 8 <= range.end)
+            });
+            let Some(entry) = entry else {
+                bail!(
+                    "Commit {} points to generation data overflow entry {overflow}, which the commit-graph file doesn't have"
+                        .corrupted(),
+                    self.id_at(pos)
+                );
+            };
+            u64::from_be_bytes(
+                self.data[entry..][..8]
+                    .try_into()
+                    .expect("8 bytes were checked to be there"),
+            )
+        };
+        Ok(Some(self.commit_at(pos).committer_timestamp().wrapping_add(offset)))
     }
 }
 

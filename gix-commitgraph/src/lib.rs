@@ -1,4 +1,4 @@
-//! Read, verify, and traverse git commit graphs.
+//! Read, verify, traverse and write git commit graphs.
 //!
 //! A [commit graph][Graph] is an index of commits in the git commit history.
 //! The [Graph] stores commit data in a way that accelerates lookups considerably compared to
@@ -7,6 +7,7 @@
 //! As generating the full commit graph from scratch can take some time, git may write new commits
 //! to separate [files][File] instead of overwriting the original file.
 //! Eventually, git will merge these files together as the number of files grows.
+//! [`write::split()`] adds such a file as `git commit-graph write --reachable --split` does.
 //! ## Feature Flags
 #![cfg_attr(
     all(doc, feature = "document-features"),
@@ -36,6 +37,11 @@ pub struct File {
     /// Decoded OIDF fanout table: entry `i` counts commit IDs whose first byte is at most `i`.
     /// Entries are nondecreasing, and the last entry is the number of commits in this file.
     fan: [u32; file::FAN_LEN],
+    /// Byte offset into `data` of the optional GDA2 chunk, with each commit's corrected commit date offset.
+    /// Like Git, a chunk whose size doesn't give one entry per commit is ignored.
+    generation_data_offset: Option<usize>,
+    /// Byte range within `data` of the optional GDO2 chunk, with the offsets too large for the GDA2 chunk.
+    generation_data_overflow_range: Option<std::ops::Range<usize>>,
     /// Byte offset into `data` of the OIDL chunk containing lexicographically sorted commit IDs.
     oid_lookup_offset: usize,
     /// Path associated with the mapping, used for diagnostics and filename checksum verification.
@@ -86,6 +92,7 @@ pub mod file;
 ///
 pub mod init;
 pub mod verify;
+pub mod write;
 
 /// The number of generations that are considered 'infinite' commit history.
 pub const GENERATION_NUMBER_INFINITY: u32 = 0xffff_ffff;

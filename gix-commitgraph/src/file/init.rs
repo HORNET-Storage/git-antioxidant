@@ -7,7 +7,8 @@ use crate::{
     File,
     file::{
         BASE_GRAPHS_LIST_CHUNK_ID, COMMIT_DATA_CHUNK_ID, COMMIT_DATA_ENTRY_SIZE_SANS_HASH,
-        EXTENDED_EDGES_LIST_CHUNK_ID, FAN_LEN, HEADER_LEN, OID_FAN_CHUNK_ID, OID_LOOKUP_CHUNK_ID, SIGNATURE,
+        EXTENDED_EDGES_LIST_CHUNK_ID, FAN_LEN, GENERATION_DATA_CHUNK_ID, GENERATION_DATA_OVERFLOW_CHUNK_ID, HEADER_LEN,
+        OID_FAN_CHUNK_ID, OID_LOOKUP_CHUNK_ID, SIGNATURE,
     },
 };
 
@@ -168,6 +169,17 @@ impl File {
                 chunk2_commits = commit_data_count,
             );
         }
+        // Git reads these chunks without refusing the file: it ignores a GDA2 chunk whose size gives the wrong number
+        // of entries, and checks GDO2's size only when an entry points into it.
+        let generation_data_offset = chunks
+            .validated_usize_offset_by_id(GENERATION_DATA_CHUNK_ID, |chunk_range| {
+                (chunk_range.len() / 4 == fan[255] as usize).then_some(chunk_range.start)
+            })
+            .ok()
+            .flatten();
+        let generation_data_overflow_range = chunks
+            .validated_usize_offset_by_id(GENERATION_DATA_OVERFLOW_CHUNK_ID, |chunk_range| chunk_range)
+            .ok();
         Ok(File {
             base_graph_count,
             base_graphs_list_offset,
@@ -175,6 +187,8 @@ impl File {
             data,
             extra_edges_list_range,
             fan,
+            generation_data_offset,
+            generation_data_overflow_range,
             oid_lookup_offset,
             path,
             hash_len: object_hash.len_in_bytes(),

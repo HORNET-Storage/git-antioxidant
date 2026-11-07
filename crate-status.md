@@ -1018,12 +1018,14 @@ The git staging area.
 
 ### gix-commitgraph
 
-* [x] read-only access
+* [x] read access
     * [x] Graph lookup of commit information to obtain timestamps, generation and parents, and extra edges
-    * [ ] [Corrected generation dates](https://github.com/git/git/commit/e8b63005c48696a26f976f5f9b0ccaf1983e439d)
+    * [ ] [Corrected generation dates](https://github.com/git/git/commit/e8b63005c48696a26f976f5f9b0ccaf1983e439d), which so far only the writer reads, for the layers below a new one
     * [ ] Bloom filter index
     * [ ] Bloom filter data
-* [ ] create and update graphs and graph files
+* [x] write a layer as `git commit-graph write --reachable --split` does, byte for byte, merging layers as Git does with `--size-multiple` and `--max-commits`
+    * [ ] changed-path Bloom filters, which Git writes when the newest layer has them
+    * [ ] a whole `info/commit-graph` file, as without `--split`, and `--split=replace`, `--split=no-merge` and `--expire-time`
 * [x] API documentation
     * [ ] Some examples
 

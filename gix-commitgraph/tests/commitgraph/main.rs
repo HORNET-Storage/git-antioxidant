@@ -10,6 +10,7 @@ use gix_error::{ErrorExt, Message, Result, ResultExt, TestResult};
 use gix_testtools::scripted_fixture_read_only;
 
 mod access;
+mod write;
 
 #[test]
 fn missing_path_is_not_found() -> gix_testtools::TestResult {
