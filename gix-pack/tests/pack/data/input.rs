@@ -180,6 +180,66 @@ mod lookup_ref_delta_objects {
         validate_pack_offsets(&actual);
     }
 
+    /// The base that is inserted for a ref-delta can take exactly the bytes that the delta's header loses as it becomes an
+    /// offset delta, so that the entries after the two begin where they began. The delta moved behind the base all the
+    /// same, and an offset delta that builds on it still points at it, and not at the base before it, as
+    /// `git index-pack --fix-thin` resolves it.
+    #[test]
+    fn an_offset_delta_points_at_its_base_where_an_inserted_base_and_a_shortened_header_cancel_out()
+    -> gix_testtools::TestResult {
+        let base_blob_id = hex_to_id("0000000000000000000000000000000000000001");
+        let ref_delta = entry(delta_ref(base_blob_id), D_A);
+        let inserted_size = |content: &[u8]| {
+            input::Entry::from_data_obj(
+                &Data {
+                    kind: gix_object::Kind::Blob,
+                    object_hash: base_blob_id.kind(),
+                    data: content,
+                },
+                0,
+                gix_zlib::Compression::BEST_SPEED,
+            )
+            .expect("the base can be compressed")
+            .bytes_in_pack()
+        };
+        // What the ref-delta's header loses when it names its base by the distance to it instead of by its id.
+        let lost = |distance: u64| u64::from(ref_delta.header_size) - delta_ofs(distance).size(D_A.len() as u64) as u64;
+        let letters = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let base_content = (1..=letters.len())
+            .map(|len| &letters[..len])
+            .find(|content| inserted_size(content) == lost(inserted_size(content)))
+            .expect("a base whose entry takes exactly the bytes that its delta's header loses");
+
+        let ref_delta_size = ref_delta.bytes_in_pack();
+        // A thin pack sends its commits and folders before its files, so that the files' entries begin well past the
+        // pack's header, where a base can be.
+        let input = compute_offsets(vec![
+            entry(base(), b"a commit, which a thin pack sends before its files"),
+            ref_delta,
+            entry(delta_ofs(ref_delta_size), D_B),
+        ]);
+        let ofs_delta_offset = input[2].pack_offset;
+        let calls = AtomicUsize::default();
+        let db = FindData::new(base_content, &calls);
+        let actual = LookupRefDeltaObjectsIter::new(into_results_iter(input), &db, gix_zlib::Compression::BEST_SPEED)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "the base is looked up once");
+        assert_eq!(actual.len(), 4, "the base is inserted before its delta");
+        let (delta, ofs_delta) = (&actual[2], &actual[3]);
+        assert_eq!(
+            ofs_delta.pack_offset, ofs_delta_offset,
+            "the base takes the bytes that its delta's header loses, so the entry after them begins where it began"
+        );
+        assert_eq!(
+            ofs_delta.pack_offset - extract_delta_offset(ofs_delta.header),
+            delta.pack_offset,
+            "the offset delta points at the delta that it builds on, which moved behind the inserted base"
+        );
+        validate_pack_offsets(&actual);
+        Ok(())
+    }
+
     #[test]
     fn invalid_ofs_delta_base_distance_is_reported_after_base_insertion() {
         let mut diagnostics = Vec::new();

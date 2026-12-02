@@ -136,7 +136,10 @@ where
                     }
                 }
                 _ => {
-                    if self.inserted_entries_length_in_bytes != 0 {
+                    // Once anything was inserted, the entries after it may have moved, even where what was inserted and
+                    // what headers lost add up to nothing: a base that takes exactly the bytes that its delta's header
+                    // loses leaves the entries after the two where they began, while the delta moved behind the base.
+                    if !self.inserted_entry_length_at_offset.is_empty() {
                         if let Header::OfsDelta { base_distance } = entry.header {
                             // We have to find the new distance based on the previous distance to the base, using the absolute
                             // pack offset computed from it as stored in `base_pack_offset`.
