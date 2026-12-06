@@ -26,3 +26,8 @@ make_repo_multi_index_without-multi-index_sha256.tar
 # the `git` of each host instead of being archived.
 make_repack_deltas.tar
 make_repack_deltas_sha256.tar
+# `make_streams.sh` changes a byte in the middle of the compressed data of a loose object and of a pack's entry, whose
+# places depend on the zlib that git uses, as does the delta that its repack writes, so the fixture is made with the
+# `git` of each host instead of being archived.
+make_streams.tar
+make_streams_sha256.tar

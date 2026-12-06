@@ -83,6 +83,9 @@ pub mod repack;
 mod promisor;
 pub use promisor::Promisor;
 
+mod stream;
+pub use stream::Stream;
+
 /// A way to access objects along with pre-configured thread-local caches for packed base objects as well as objects themselves.
 ///
 /// By default, no cache will be used.

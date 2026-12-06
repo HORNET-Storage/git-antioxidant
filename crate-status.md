@@ -385,6 +385,13 @@ The top-level crate that acts as hub to all functionality provided by the `gix-*
     * [x] support for pack caches, object caches and MRU for best per-thread performance.
     * [x] prefix/short-id lookup, with optional listing of ambiguous objects.
     * [x] object replacements (`git replace`)
+    * [x] read an object as a stream, a piece at a time, from its loose file or from the entry of a pack that holds it
+      whole, with its kind and size known before its first byte and every fault of its stored bytes an error, never a
+      short read (`Handle::try_stream()`, `loose::Store::try_stream()`)
+        - **deviation**
+            * An object that a pack holds as a delta is rebuilt in memory first, as Git rebuilds it to read it, and the
+              stream says so. Git makes no delta of a blob over `core.bigFileThreshold` in a pack that it makes, but a
+              pack kept as it was fetched may hold one.
     * [x] high-speed packed object traversal without wasted CPU time
       - [ ] user defined filters
     * [ ] read object header (size + kind) without full decompression

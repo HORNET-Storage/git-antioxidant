@@ -93,8 +93,46 @@ impl Store {
     /// Failures include [metadata](gix_error::Error::metadata()) `path` (native path), the loose object file.
     pub fn try_header(&self, id: &gix_hash::oid) -> Result<Option<(u64, gix_object::Kind)>> {
         let path = hash_path(id, self.path.clone());
-        let context = || Message::new("Could not read loose object header").with("path", path.as_path());
-        let map = match self.map_loose_object(&path).or_raise(context)? {
+        Ok(self.header_at(&path)?.map(|(kind, size, _header_size)| (size, kind)))
+    }
+
+    /// Return the object identified by `id` as a [`Stream`](crate::Stream) that reads its loose file a piece at a time,
+    /// with its kind and size, which the file's header gives, known before its first byte, or `None` if `id` does not
+    /// exist in the database.
+    ///
+    /// No more of the object is held than a piece, and every fault of the file's bytes is an error of a read, never a
+    /// short read.
+    /// Failures include [metadata](gix_error::Error::metadata()) `path` (native path), the loose object file.
+    pub fn try_stream(&self, id: &gix_hash::oid) -> Result<Option<crate::Stream>> {
+        let path = hash_path(id, self.path.clone());
+        let context = || Message::new("Could not read loose object").with("path", path.as_path());
+        let Some((kind, size, header_size)) = self.header_at(&path)? else {
+            return Ok(None);
+        };
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).or_raise(context),
+        };
+        let Some(len) = size.checked_add(header_size as u64) else {
+            bail!(
+                corruption("Loose object header gives a size that doesn't fit into 64 bits with the header")
+                    .with("path", path.as_path())
+            );
+        };
+        let mut content =
+            gix_zlib::stream::inflate::Content::new(std::io::BufReader::with_capacity(crate::stream::PIECE, file), len);
+        // The header comes first in the stream's content, before the object's.
+        let mut header = [0_u8; HEADER_MAX_SIZE];
+        std::io::Read::read_exact(&mut content, &mut header[..header_size]).or_raise(context)?;
+        Ok(Some(crate::Stream::inflating(kind, size, content)))
+    }
+
+    /// Return the kind, the size and the length of the header of the object at `path`, from its file's header, or `None`
+    /// if there is no such file.
+    fn header_at(&self, path: &std::path::Path) -> Result<Option<(gix_object::Kind, u64, usize)>> {
+        let context = || Message::new("Could not read loose object header").with("path", path);
+        let map = match self.map_loose_object(path).or_raise(context)? {
             Some(map) => map,
             None => return Ok(None),
         };
@@ -107,11 +145,11 @@ impl Store {
                 corruption(
                     "Could not read loose object header: the zlib status indicated an error, status was 'BufError'",
                 )
-                .with("path", path.as_path())
+                .with("path", path)
             );
         }
-        let (kind, size, _header_size) = gix_object::decode::loose_header(&header[..consumed_out]).or_raise(context)?;
-        Ok(Some((size, kind)))
+        let (kind, size, header_size) = gix_object::decode::loose_header(&header[..consumed_out]).or_raise(context)?;
+        Ok(Some((kind, size, header_size)))
     }
 
     /// Decode failures retain [metadata](gix_error::Error::metadata()) `actual` and `expected` (unsigned inflated byte counts).

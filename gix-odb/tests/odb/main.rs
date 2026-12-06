@@ -41,3 +41,4 @@ pub mod regression;
 mod repack;
 pub mod sink;
 pub mod store;
+mod stream;
