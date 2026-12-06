@@ -1,5 +1,5 @@
 use std::io;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 
 use gix_zlib::stream::deflate;
 use gix_zlib::{Decompress, stream::inflate};
@@ -101,6 +101,113 @@ fn measure_rejects_corrupt_streams() {
         .read(&mut corrupt_header.as_slice())
         .expect_err("a corrupt stream must fail");
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn content_is_read_a_piece_at_a_time_up_to_the_end_of_its_stream() -> io::Result<()> {
+    let data: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8 ^ (n / 1000) as u8).collect();
+    let streams = [
+        ("deflated", deflated(&data)),
+        ("stored", crate::stream::stored::stored(&data, 4096)),
+    ];
+    for (name, stream) in streams {
+        let mut input = stream.clone();
+        input.extend_from_slice(b"what follows");
+        let mut content =
+            inflate::Content::new(io::BufReader::with_capacity(1000, input.as_slice()), data.len() as u64);
+        let mut out = Vec::new();
+        let mut piece = [0; 777];
+        loop {
+            let read = content.read(&mut piece)?;
+            if read == 0 {
+                break;
+            }
+            out.extend_from_slice(&piece[..read]);
+        }
+        assert!(out == data, "{name}: the content is read whole");
+        assert_eq!(content.left(), 0, "{name}: nothing of the content is left");
+        let mut rest = Vec::new();
+        content.into_inner().read_to_end(&mut rest)?;
+        assert_eq!(rest, b"what follows", "{name}: what follows the stream is left unread");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_fault_of_a_stream_is_an_error_and_never_a_short_read() {
+    let read = |stream: &[u8], len: usize| -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        inflate::Content::new(stream, len as u64).read_to_end(&mut out)?;
+        Ok(out)
+    };
+    let small = b"a stream that is cut off at every byte, and never read short".to_vec();
+    for (name, stream) in [
+        ("deflated", deflated(&small)),
+        ("stored", crate::stream::stored::stored(&small, 7)),
+    ] {
+        assert_eq!(read(&stream, small.len()).expect("a stream that's whole"), small);
+        for end in 0..stream.len() {
+            let err = read(&stream[..end], small.len()).expect_err("input that ends before its stream");
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::UnexpectedEof,
+                "{name}: input cut after {end} bytes ends early, and says so: {err}"
+            );
+        }
+        let err = read(&stream, small.len() + 1).expect_err("a stream shorter than its length");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "The zlib stream ends after {} of the {} bytes of its content",
+                small.len(),
+                small.len() + 1
+            )
+        );
+        let err = read(&stream, small.len() - 1).expect_err("a stream longer than its length");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "The zlib stream holds more than the {} bytes of its content",
+                small.len() - 1
+            )
+        );
+        let mut exactly = vec![0; small.len() - 1];
+        let err = inflate::Content::new(stream.as_slice(), exactly.len() as u64)
+            .read_exact(&mut exactly)
+            .expect_err("the read that gives the last byte checks the stream's end");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}");
+    }
+
+    let large = crate::stream::stored::noise(3 * 65_535);
+    let mut changed = crate::stream::stored::stored(&large, 65_535);
+    let middle = changed.len() / 2;
+    changed[middle] ^= 0x01;
+    let err = read(&changed, large.len()).expect_err("a byte changed in the middle of the content");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        format!("{err:?}").contains("incorrect data check"),
+        "the checksum finds the changed byte: {err:?}"
+    );
+
+    let mut corrupt = deflated(&large);
+    let middle = corrupt.len() / 2;
+    for byte in &mut corrupt[middle..middle + 16] {
+        *byte = !*byte;
+    }
+    let err = read(&corrupt, large.len()).expect_err("bytes changed in the middle of a deflated stream");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err:?}");
+
+    assert_eq!(
+        read(&crate::stream::stored::stored(&[], 1), 0).expect("an empty stream"),
+        Vec::<u8>::new()
+    );
+    let err = read(&crate::stream::stored::stored(b"x", 1), 0).expect_err("a byte where none is expected");
+    assert_eq!(
+        err.to_string(),
+        "The zlib stream holds more than the 0 bytes of its content"
+    );
 }
 
 fn deflated(data: &[u8]) -> Vec<u8> {

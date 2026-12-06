@@ -109,3 +109,157 @@ impl Measure {
         }
     }
 }
+
+/// The content of the zlib stream at the start of `R`, read a piece at a time, which must be exactly as long as the
+/// reader was made for.
+///
+/// Every fault of the stream is an error and never a short read: a stream that ends before its content's length, or
+/// holds more than that, that isn't valid zlib data or whose checksum doesn't match its content, and input that ends
+/// before the stream does. The stream's end and its checksum are checked before the read that gives the content's last
+/// byte returns, so that the whole content is only ever given by a stream that is whole. What follows the stream in
+/// `R` is left unread.
+pub struct Content<R> {
+    input: R,
+    state: Decompress,
+    /// The length of the content.
+    len: u64,
+    /// The bytes of the content still to come.
+    left: u64,
+    /// Whether the stream's end and its checksum were checked.
+    ended: bool,
+}
+
+impl<R: BufRead> Content<R> {
+    /// Read the `len` bytes of content of the zlib stream at the start of `input`.
+    pub fn new(input: R, len: u64) -> Self {
+        Content {
+            input,
+            state: Decompress::new(),
+            len,
+            left: len,
+            ended: false,
+        }
+    }
+
+    /// The bytes of the content still to come.
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+
+    /// The input, which stands right after the stream once all of the content was read.
+    pub fn into_inner(self) -> R {
+        self.input
+    }
+
+    /// Check that the stream ends right after the last byte of its content, with the right checksum.
+    fn end(&mut self) -> io::Result<()> {
+        let mut beyond = [0; 1];
+        loop {
+            let input = self.input.fill_buf()?;
+            if input.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "The input ends before the end of its zlib stream, after the {} bytes of its content",
+                        self.len
+                    ),
+                ));
+            }
+            let (in_before, out_before) = (self.state.total_in(), self.state.total_out());
+            let status = match self.state.decompress(input, &mut beyond, FlushDecompress::None) {
+                Ok(status) => status,
+                Err(err) => return Err(corrupt(err, self.state.error_message())),
+            };
+            let consumed = (self.state.total_in() - in_before) as usize;
+            let written = self.state.total_out() - out_before;
+            self.input.consume(consumed);
+            if written > 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("The zlib stream holds more than the {} bytes of its content", self.len),
+                ));
+            }
+            if status == Status::StreamEnd {
+                self.ended = true;
+                return Ok(());
+            }
+            if consumed == 0 {
+                return Err(stalled());
+            }
+        }
+    }
+}
+
+impl<R: BufRead> io::Read for Content<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            if !self.ended {
+                self.end()?;
+            }
+            return Ok(0);
+        }
+        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let mut given = 0;
+        while given < want {
+            let input = self.input.fill_buf()?;
+            if input.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "The input ends before its zlib stream does, after {} of the {} bytes of its content",
+                        self.state.total_out(),
+                        self.len
+                    ),
+                ));
+            }
+            let (in_before, out_before) = (self.state.total_in(), self.state.total_out());
+            let status = match self
+                .state
+                .decompress(input, &mut buf[given..want], FlushDecompress::None)
+            {
+                Ok(status) => status,
+                Err(err) => return Err(corrupt(err, self.state.error_message())),
+            };
+            let consumed = (self.state.total_in() - in_before) as usize;
+            let written = (self.state.total_out() - out_before) as usize;
+            self.input.consume(consumed);
+            given += written;
+            if status == Status::StreamEnd {
+                if (given as u64) < self.left {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "The zlib stream ends after {} of the {} bytes of its content",
+                            self.state.total_out(),
+                            self.len
+                        ),
+                    ));
+                }
+                self.ended = true;
+                break;
+            }
+            if consumed == 0 && written == 0 {
+                return Err(stalled());
+            }
+        }
+        self.left -= given as u64;
+        if self.left == 0 && !self.ended {
+            self.end()?;
+        }
+        Ok(given)
+    }
+}
+
+/// Data that zlib refuses, as the error of a read, with zlib's word for what's wrong with it, `cause`, where it has one.
+fn corrupt(err: gix_error::Error, cause: Option<&'static str>) -> io::Error {
+    let err = match cause {
+        Some(cause) => err.and_raise(gix_error::message!("corrupt deflate stream: {cause}").corrupted()),
+        None => err.and_raise(gix_error::message("corrupt deflate stream").corrupted()),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, err)
+}
+
+/// A stream that zlib neither reads more of nor decompresses more of, while input and room for its output are there.
+fn stalled() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "The zlib stream stops decompressing")
+}
