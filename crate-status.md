@@ -348,6 +348,9 @@ The top-level crate that acts as hub to all functionality provided by the `gix-*
             * [x] create 'thin' pack, i.e. deltas that are based on objects the other side has.
             * [x] parallel implementation that scales perfectly
         * [x] entries to pack data iterator
+        * [x] write a pack one entry at a time (`data::output::bytes::Writer`), with whole objects whose content a reader
+          gives a piece at a time, compressed as they're read, or as they are in zlib's stored blocks, whose length is
+          known from the object's size before its content is read (`stored_entry_len()`, `gix_zlib::stream::stored`)
         * [ ] write index along with the new pack
     * [x] **verify** pack with statistics
         * [x] brute force - less memory
