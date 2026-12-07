@@ -593,7 +593,7 @@ impl Cache {
     /// Return the hooks that run in the repository at `ctx`: the programs of the directory that `core.hooksPath` names,
     /// or else of the `hooks` directory of the common Git directory, and the commands that the `hook.*` values of
     /// trusted configuration files name, in the order Git reads them.
-    #[cfg(feature = "hooks")]
+    #[cfg(feature = "find-hooks")]
     pub(crate) fn hooks(&self, ctx: gix_hook::Context<'_>) -> Result<gix_hook::Hooks> {
         use gix_object::bstr::ByteSlice;
 

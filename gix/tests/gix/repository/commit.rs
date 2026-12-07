@@ -510,6 +510,11 @@ mod commit_index {
     #[cfg(not(feature = "hooks"))]
     fn hooks_do_not_run_without_the_hooks_feature() -> crate::Result {
         let scenario = scenario("pre-commit-fails")?;
+        #[cfg(feature = "find-hooks")]
+        assert!(
+            !scenario.repo.hooks()?.find("pre-commit").hooks.is_empty(),
+            "with `find-hooks`, the hook is found, and doesn't run either"
+        );
         scenario.repo.commit_index(message("pre-commit fails"))?;
         assert!(
             !scenario.repo.git_dir().join("hook-records").exists(),

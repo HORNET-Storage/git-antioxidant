@@ -17,7 +17,7 @@ pub(crate) mod config;
 mod excludes;
 #[cfg(feature = "attributes")]
 mod filter;
-#[cfg(feature = "hooks")]
+#[cfg(feature = "find-hooks")]
 mod hooks;
 mod location;
 #[cfg(feature = "mailmap")]

@@ -150,8 +150,12 @@ credentials = ["dep:gix-credentials", "dep:gix-prompt", "dep:gix-negotiate"]
 ## Add, inspect, update, and remove worktrees.
 worktree-mutation = ["status", "dep:gix-worktree-state", "gix-worktree/add", "gix-worktree/remove"]
 
+## Find the hooks of a repository as Git finds them, with `Repository::hooks()`, and run none of them: nothing that
+## commits, merges, rebases or pushes runs a hook, so that a program can refuse where one would run.
+find-hooks = ["dep:gix-hook"]
+
 ## Find and run the hooks of a repository as Git does, starting their programs through `gix-command`.
-hooks = ["dep:gix-hook"]
+hooks = ["find-hooks"]
 
 ## Reset the index and the worktree to a tree, as `git reset` does.
 reset = ["worktree-mutation", "gix-worktree-state/reset"]

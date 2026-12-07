@@ -8,6 +8,9 @@ impl Repository {
     /// name, in the order Git reads them. Hooks run in the root of the worktree, or in the Git directory of a bare
     /// repository.
     ///
+    /// With the `find-hooks` feature alone, the hooks are found and none runs: what commits, merges, rebases and pushes
+    /// runs no hook, so that a program can refuse where a hook would run. The `hooks` feature runs them.
+    ///
     /// ### Security
     ///
     /// Hooks start programs that the repository names, so this fails unless the
