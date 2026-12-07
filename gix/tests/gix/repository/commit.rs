@@ -531,6 +531,56 @@ mod commit_index {
     }
 
     #[test]
+    fn the_expected_tree_is_committed_and_another_is_refused() -> crate::Result {
+        let git_tree_id = open(&scenario("subsequent")?.git)?.head_commit()?.tree_id()?.detach();
+        let outcome = commits_as_git(
+            "subsequent",
+            Options {
+                tree: Some(git_tree_id),
+                ..message("subsequent\n\nwith a body")
+            },
+        )?;
+        assert_eq!(
+            outcome.tree_id, git_tree_id,
+            "the tree that the index gives is committed when it's the one expected"
+        );
+
+        let scenario = scenario("subsequent")?;
+        let head_id = scenario.repo.head_id()?.detach();
+        let other_tree_id = scenario.repo.head_commit()?.tree_id()?.detach();
+        let mut refused = vec![scenario.repo.commit_index(Options {
+            tree: Some(other_tree_id),
+            ..message("subsequent")
+        })];
+        #[cfg(feature = "merge")]
+        refused.push(scenario.repo.commit_index(Options {
+            tree: Some(other_tree_id),
+            merge: Some(gix::commit::index::Merge {
+                heads: vec![head_id],
+                ..Default::default()
+            }),
+            ..message("merged")
+        }));
+        for result in refused {
+            let err = result.expect_err("a commit of another tree than the one expected is refused");
+            assert_eq!(
+                err.downcast_any_ref::<Error>(),
+                Some(&Error::TreeChanged {
+                    expected: other_tree_id,
+                    actual: git_tree_id,
+                }),
+                "{err:?}"
+            );
+        }
+        assert_eq!(scenario.repo.head_id()?.detach(), head_id, "nothing is committed");
+        assert!(
+            !scenario.repo.git_dir().join("MERGE_HEAD").exists(),
+            "no merge is left to conclude"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn nothing_to_commit() -> crate::Result {
         assert_eq!(
             refuses_as_git("nothing-to-commit", message("nothing"))?,

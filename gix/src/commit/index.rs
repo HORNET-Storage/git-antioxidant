@@ -45,6 +45,11 @@ pub struct Options {
     /// Commit a merge without conflicts as `git merge` commits it, as [`Merge`] describes, instead of as `git commit`
     /// does, which `None` stands for.
     pub merge: Option<Merge>,
+    /// The tree that the commit records, as the caller checked it, or `None` for the tree that the index gives. A commit
+    /// whose index gives another tree, as when another program changed the index since the caller checked it, or a
+    /// `pre-commit` hook did, is refused with [`Error::TreeChanged`] before the commit is written, and nothing is
+    /// committed.
+    pub tree: Option<ObjectId>,
 }
 
 /// How [`Repository::commit_index()`](crate::Repository::commit_index()) commits a merge without conflicts as `git merge`
@@ -137,6 +142,13 @@ pub enum Error {
         /// The combined exit code of the hooks, as Git takes it.
         code: i32,
     },
+    /// The index gives another tree than [`Options::tree`] names.
+    TreeChanged {
+        /// The tree that [`Options::tree`] names.
+        expected: ObjectId,
+        /// The tree that the index gives.
+        actual: ObjectId,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -155,6 +167,10 @@ impl std::fmt::Display for Error {
             Error::NothingToCommit => f.write_str("nothing to commit"),
             Error::EmptyMessage => f.write_str("Aborting commit due to empty commit message."),
             Error::HookFailed { event, code } => write!(f, "The {event} hook failed with exit code {code}"),
+            Error::TreeChanged { expected, actual } => write!(
+                f,
+                "The index gives the tree {actual}, and the commit was to record the tree {expected}"
+            ),
         }
     }
 }
@@ -165,7 +181,9 @@ impl std::error::Error for Error {
             Error::BareRepository | Error::NothingToAmend | Error::NothingToCommit | Error::EmptyMessage => {
                 Some(const { &ClassificationMarker::VALIDATION })
             }
-            Error::UnmergedEntries | Error::AmendInMerge => Some(const { &ClassificationMarker::CONFLICT }),
+            Error::UnmergedEntries | Error::AmendInMerge | Error::TreeChanged { .. } => {
+                Some(const { &ClassificationMarker::CONFLICT })
+            }
             Error::MergeUnsupported | Error::SigningUnsupported => Some(const { &ClassificationMarker::UNSUPPORTED }),
             Error::HookFailed { .. } => None,
         }

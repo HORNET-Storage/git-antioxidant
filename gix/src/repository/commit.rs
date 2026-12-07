@@ -133,7 +133,8 @@ impl Repository {
     /// during a merge, if a hook fails, if the message is empty after cleaning unless
     /// [`allow_empty_message`](Options::allow_empty_message) is set, and if the commit records the tree of its first
     /// parent unless [`allow_empty`](Options::allow_empty) is set, it concludes a merge, or it amends a merge. A message
-    /// with a NUL byte is refused as well.
+    /// with a NUL byte is refused as well, and so is a commit whose index gives another tree than [`Options::tree`]
+    /// names, before anything is committed.
     ///
     /// ### Without the `merge` feature
     ///
@@ -206,6 +207,7 @@ impl Repository {
         // As `prepare_index()` does for a commit of the index as it is, write the trees of the index and keep its cache
         // tree, before the hooks see the index.
         let (index, mut written) = self.write_index_tree()?;
+        expect_tree(&options, written.tree_id)?;
 
         let message_path = git_dir.join(COMMIT_EDITMSG);
         #[cfg(feature = "hooks")]
@@ -256,6 +258,7 @@ impl Repository {
         if pre_commit_ran {
             let index = self.read_index_file()?;
             written = index.write_tree(index.tree(), self, Default::default())?;
+            expect_tree(&options, written.tree_id)?;
         }
         let tree_id = written.tree_id;
 
@@ -397,6 +400,7 @@ impl Repository {
         // As `write_tree_trivial()` does, write the trees of the index before the hooks run, whose changes of the index
         // don't reach the commit.
         let (_, written) = self.write_index_tree()?;
+        expect_tree(options, written.tree_id)?;
         let mode = match options.cleanup {
             Some(cleanup) => cleanup,
             None => self.commit_cleanup()?,
@@ -919,6 +923,18 @@ pub(crate) fn hook_path(repo: &Repository, path: &Path) -> Result<PathBuf> {
         .and_then(|workdir| path.strip_prefix(workdir).ok().map(Path::to_path_buf));
     let path = gix_path::to_unix_separators_on_windows(gix_path::into_bstr(relative.unwrap_or(path))?);
     Ok(gix_path::from_bstr(path)?.into_owned())
+}
+
+/// Refuse a commit of the tree `tree_id` where [`Options::tree`] names another one.
+#[cfg(feature = "index")]
+fn expect_tree(options: &Options, tree_id: ObjectId) -> Result<()> {
+    match options.tree {
+        Some(expected) if expected != tree_id => bail!(Refused::TreeChanged {
+            expected,
+            actual: tree_id,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Return the message that `prepare_to_commit()` prepares without an editor and where it comes from: that of `options`,
