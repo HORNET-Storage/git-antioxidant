@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use gix_error::Result;
 use gix_hash::ObjectId;
 
@@ -23,6 +25,8 @@ pub struct LookupRefDeltaObjectsIter<I, Find> {
     /// The overall pack-offset we accumulated thus far. Each inserted entry offsets all following
     /// objects by its length. We need to determine exactly where the object was inserted to see if its affected at all.
     inserted_entry_length_at_offset: Vec<Change>,
+    /// Maps each externally looked-up base object id to the shifted pack offset where it was inserted.
+    inserted_base_offsets: HashMap<ObjectId, u64>,
     /// The sum of all entries added so far, as a cache to avoid recomputation
     inserted_entries_length_in_bytes: i64,
     buf: Vec<u8>,
@@ -41,6 +45,7 @@ where
             lookup,
             compression,
             inserted_entry_length_at_offset: Vec::new(),
+            inserted_base_offsets: HashMap::new(),
             inserted_entries_length_in_bytes: 0,
             next_delta: None,
             buf: Vec::new(),
@@ -55,6 +60,9 @@ where
     /// positive `size_change` values mean an object grew or was more commonly, was inserted. Negative values
     /// mean the object shrunk, usually because there header changed from ref-deltas to ofs deltas.
     fn track_change(&mut self, shifted_pack_offset: u64, pack_offset: u64, size_change: i64, oid: Option<ObjectId>) {
+        if let Some(oid) = oid {
+            self.inserted_base_offsets.insert(oid, shifted_pack_offset);
+        }
         if size_change == 0 {
             return;
         }
@@ -62,9 +70,6 @@ where
             shifted_pack_offset,
             pack_offset,
             size_change_in_bytes: size_change,
-            oid: oid.unwrap_or_else(||
-                // NOTE: this value acts as sentinel and the actual hash kind doesn't matter.
-                gix_hash::Kind::shortest().null()),
         });
         self.inserted_entries_length_in_bytes += size_change;
     }
@@ -95,46 +100,43 @@ where
         }
         match self.inner.next() {
             Some(Ok(mut entry)) => match entry.header {
-                Header::RefDelta { base_id } => {
-                    match self.inserted_entry_length_at_offset.iter().rfind(|e| e.oid == base_id) {
-                        None => {
-                            let base_entry = match self.lookup.try_find(&base_id, &mut self.buf) {
-                                Err(err) => return Some(Err(err)),
-                                Ok(Some(obj)) => {
-                                    let current_pack_offset = entry.pack_offset;
-                                    let mut entry = match input::Entry::from_data_obj(&obj, 0, self.compression) {
-                                        Ok(e) => e,
-                                        Err(err) => return Some(Err(err)),
-                                    };
-                                    entry.pack_offset = self.shifted_pack_offset(current_pack_offset);
-                                    self.track_change(
-                                        entry.pack_offset,
-                                        current_pack_offset,
-                                        entry.bytes_in_pack() as i64,
-                                        Some(base_id),
-                                    );
-                                    entry
-                                }
-                                Ok(None) => {
-                                    entry.pack_offset = self.shifted_pack_offset(entry.pack_offset);
-                                    return Some(Ok(entry));
-                                }
-                            };
-
-                            {
-                                self.shift_entry_and_point_to_base_by_offset(&mut entry, base_entry.bytes_in_pack());
-                                self.next_delta = Some(entry);
+                Header::RefDelta { base_id } => match self.inserted_base_offsets.get(&base_id).copied() {
+                    None => {
+                        let base_entry = match self.lookup.try_find(&base_id, &mut self.buf) {
+                            Err(err) => return Some(Err(err)),
+                            Ok(Some(obj)) => {
+                                let current_pack_offset = entry.pack_offset;
+                                let mut entry = match input::Entry::from_data_obj(&obj, 0, self.compression) {
+                                    Ok(e) => e,
+                                    Err(err) => return Some(Err(err)),
+                                };
+                                entry.pack_offset = self.shifted_pack_offset(current_pack_offset);
+                                self.track_change(
+                                    entry.pack_offset,
+                                    current_pack_offset,
+                                    entry.bytes_in_pack() as i64,
+                                    Some(base_id),
+                                );
+                                entry
                             }
-                            Some(Ok(base_entry))
+                            Ok(None) => {
+                                entry.pack_offset = self.shifted_pack_offset(entry.pack_offset);
+                                return Some(Ok(entry));
+                            }
+                        };
+
+                        {
+                            self.shift_entry_and_point_to_base_by_offset(&mut entry, base_entry.bytes_in_pack());
+                            self.next_delta = Some(entry);
                         }
-                        Some(base_entry) => {
-                            let base_distance =
-                                self.shifted_pack_offset(entry.pack_offset) - base_entry.shifted_pack_offset;
-                            self.shift_entry_and_point_to_base_by_offset(&mut entry, base_distance);
-                            Some(Ok(entry))
-                        }
+                        Some(Ok(base_entry))
                     }
-                }
+                    Some(base_shifted_pack_offset) => {
+                        let base_distance = self.shifted_pack_offset(entry.pack_offset) - base_shifted_pack_offset;
+                        self.shift_entry_and_point_to_base_by_offset(&mut entry, base_distance);
+                        Some(Ok(entry))
+                    }
+                },
                 _ => {
                     // Once anything was inserted, the entries after it may have moved, even where what was inserted and
                     // what headers lost add up to nothing: a base that takes exactly the bytes that its delta's header
@@ -213,6 +215,4 @@ struct Change {
     shifted_pack_offset: u64,
     /// The size change of the entry header, negative values denote shrinking, positive denote growing.
     size_change_in_bytes: i64,
-    /// The object id of the entry responsible for the change, or null if it's an entry just for tracking an insertion.
-    oid: ObjectId,
 }

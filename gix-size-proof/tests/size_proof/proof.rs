@@ -176,6 +176,32 @@ fn sizes_that_sha1_does_not_hash_are_refused() -> TestResult {
 }
 
 #[test]
+fn single_block_proof_checks_initial_state_and_loose_header() -> TestResult {
+    let empty_tree = object_id(Kind::Tree, b"")?;
+    let tree_proof = Proof::new(Kind::Tree, b"");
+    let err = tree_proof
+        .verify(&empty_tree, Kind::Blob, 0)
+        .expect_err("a <64-byte proof for a tree must not verify as a blob");
+    assert!(err.is_corrupted(), "wrong kind header must be rejected: {err}");
+
+    let empty_commit = object_id(Kind::Commit, b"")?;
+    let commit_proof = Proof::new(Kind::Commit, b"");
+    let err = commit_proof
+        .verify(&empty_commit, Kind::Blob, 2)
+        .expect_err("`commit 0\\0` must not verify as `blob 2\\0`");
+    assert!(err.is_corrupted(), "forged kind/size header must be rejected: {err}");
+
+    let mut bad_state = Proof::new(Kind::Blob, b"hi");
+    let hi_id = object_id(Kind::Blob, b"hi")?;
+    bad_state.state[0] ^= 1;
+    let err = bad_state
+        .verify(&hi_id, Kind::Blob, 2)
+        .expect_err("non-initial state must be rejected for single-block objects");
+    assert!(err.is_corrupted(), "non-initial state must be rejected: {err}");
+    Ok(())
+}
+
+#[test]
 fn hashes_other_than_sha1_are_not_supported() {
     let blob_id = gix_hash::ObjectId::empty_blob(gix_hash::Kind::Sha256);
     let err = Proof::new(Kind::Blob, b"")

@@ -35,8 +35,8 @@ pub fn read(rd: &mut impl BufRead, state: &mut Decompress, mut dst: &mut [u8]) -
             Ok(Status::Ok | Status::BufError) if eof || dst.is_empty() => return Ok(total_written),
             // Some progress was made in both the input and the output, it must continue to reach the end.
             Ok(Status::Ok | Status::BufError) if consumed != 0 || written != 0 => continue,
-            // A strange state, where zlib makes no progress but isn't done either. Call it out.
-            Ok(Status::Ok | Status::BufError) => unreachable!("Definitely a bug somewhere"),
+            // A strange state, where zlib makes no progress but isn't done either.
+            Ok(Status::Ok | Status::BufError) => return Err(stalled()),
             // Keep the underlying zlib error so callers can tell a checksum mismatch
             // (`incorrect data check`) apart from genuine stream corruption.
             Err(err) if err.is_resource_exhausted() => {
@@ -155,7 +155,11 @@ impl<R: BufRead> Content<R> {
     fn end(&mut self) -> io::Result<()> {
         let mut beyond = [0; 1];
         loop {
-            let input = self.input.fill_buf()?;
+            let input = match self.input.fill_buf() {
+                Ok(input) => input,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
             if input.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -201,7 +205,12 @@ impl<R: BufRead> io::Read for Content<R> {
         let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
         let mut given = 0;
         while given < want {
-            let input = self.input.fill_buf()?;
+            let input = match self.input.fill_buf() {
+                Ok(input) => input,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) if given > 0 => return Ok(given),
+                Err(err) => return Err(err),
+            };
             if input.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -224,8 +233,9 @@ impl<R: BufRead> io::Read for Content<R> {
             let written = (self.state.total_out() - out_before) as usize;
             self.input.consume(consumed);
             given += written;
+            self.left -= written as u64;
             if status == Status::StreamEnd {
-                if (given as u64) < self.left {
+                if self.left > 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!(
@@ -242,7 +252,6 @@ impl<R: BufRead> io::Read for Content<R> {
                 return Err(stalled());
             }
         }
-        self.left -= given as u64;
         if self.left == 0 && !self.ended {
             self.end()?;
         }

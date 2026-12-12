@@ -177,33 +177,56 @@ where
                                     })?
                                     .0
                                     .kind;
-                                let handle::index_lookup::Outcome {
-                                    object_index:
-                                        handle::IndexForObjectInPack {
-                                            pack_id: _,
-                                            pack_offset,
-                                        },
-                                    index_file,
-                                    pack: possibly_pack,
-                                } = match snapshot.indices[idx].lookup(id)? {
-                                    Some(res) => res,
-                                    None => {
-                                        let mut out = None;
-                                        for index in &mut snapshot.indices {
-                                            out = index.lookup(id)?;
-                                            if out.is_some() {
-                                                break;
-                                            }
+                                let outcome = if let Some(res) = snapshot
+                                    .indices
+                                    .get_mut(idx)
+                                    .map(|index| index.lookup(id))
+                                    .transpose()?
+                                    .flatten()
+                                {
+                                    res
+                                } else {
+                                    let mut out = None;
+                                    for index in &mut snapshot.indices {
+                                        out = index.lookup(id)?;
+                                        if out.is_some() {
+                                            break;
                                         }
-
-                                        out.unwrap_or_else(|| {
-                                           panic!("could not find object {id} in any index after looking up one of its base objects {base_id}" )
-                                       })
+                                    }
+                                    match out {
+                                        Some(res) => res,
+                                        None => match self.store.load_one_index(self.index_ctx(snapshot.marker))? {
+                                            Some(new_snapshot) => {
+                                                *snapshot = new_snapshot;
+                                                self.clear_cache();
+                                                continue 'outer;
+                                            }
+                                            None => return Ok(None),
+                                        },
                                     }
                                 };
-                                let pack = possibly_pack
-                                    .as_ref()
-                                    .expect("pack to still be available like just now");
+                                let handle::index_lookup::Outcome {
+                                    object_index: handle::IndexForObjectInPack { pack_id, pack_offset },
+                                    index_file,
+                                    pack: possibly_pack,
+                                } = outcome;
+                                let pack = match possibly_pack {
+                                    Some(pack) => pack,
+                                    None => match self.store.load_pack(pack_id, snapshot.marker).or_error()? {
+                                        Some(pack) => {
+                                            *possibly_pack = Some(pack);
+                                            possibly_pack.as_deref().expect("just put it in")
+                                        }
+                                        None => match self.store.load_one_index(self.index_ctx(snapshot.marker))? {
+                                            Some(new_snapshot) => {
+                                                *snapshot = new_snapshot;
+                                                self.clear_cache();
+                                                continue 'outer;
+                                            }
+                                            None => return Ok(None),
+                                        },
+                                    },
+                                };
                                 let entry = pack.entry(pack_offset)?;
                                 let header_size = entry.header_size();
                                 pack.decode_entry(
@@ -243,7 +266,7 @@ where
                             }
                         }?;
 
-                        if idx != 0 {
+                        if idx != 0 && idx < snapshot.indices.len() {
                             snapshot.indices.swap(0, idx);
                         }
                         return Ok(Some(res));
@@ -513,7 +536,7 @@ where
                             entry_size: entry.header_size() + entry_size_past_header,
                         };
 
-                        if idx != 0 {
+                        if idx != 0 && idx < snapshot.indices.len() {
                             snapshot.indices.swap(0, idx);
                         }
                         return Ok(Some(location));

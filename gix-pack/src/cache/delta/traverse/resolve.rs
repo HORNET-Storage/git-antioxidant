@@ -533,10 +533,16 @@ where
     let has_children = node.has_children();
     inspect(&mut node, level, &resolved, progress, modify_base, objects, size)?;
     let mut reusable = if has_children {
+        const MAX_DELTA_DEPTH: u16 = 4096;
+        let Some(next_level) = level.checked_add(1).filter(|&next| next <= MAX_DELTA_DEPTH) else {
+            bail!(gix_error::corruption(format!(
+                "Delta chain depth exceeds maximum supported limit ({MAX_DELTA_DEPTH})"
+            )));
+        };
         let resolved = OwnShared::new(resolved);
         for child in node.into_child_iter() {
             push(WorkItem {
-                level: level + 1,
+                level: next_level,
                 node: child,
                 parent: Some(OwnShared::clone(&resolved)),
             });
@@ -637,9 +643,14 @@ fn decompress_all_at_once_with(
 ) -> Result {
     resize_with_limit(out, decompressed_len, alloc_limit_bytes)?;
     inflate.reset();
-    inflate
+    let (status, _consumed_in, consumed_out) = inflate
         .once(b, out)
         .or_raise(|| message("Failed to decompress entry"))?;
+    if status != gix_zlib::Status::StreamEnd || consumed_out != out.len() {
+        bail!(gix_error::corruption(
+            "Pack entry is truncated or corrupt: decompressed size does not match entry header",
+        ));
+    }
     Ok(())
 }
 

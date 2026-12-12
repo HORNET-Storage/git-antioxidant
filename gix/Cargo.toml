@@ -155,7 +155,7 @@ worktree-mutation = ["status", "dep:gix-worktree-state", "gix-worktree/add", "gi
 find-hooks = ["dep:gix-hook"]
 
 ## Find and run the hooks of a repository as Git does, starting their programs through `gix-command`.
-hooks = ["find-hooks"]
+hooks = ["find-hooks", "gix-hook/run"]
 
 ## Reset the index and the worktree to a tree, as `git reset` does.
 reset = ["worktree-mutation", "gix-worktree-state/reset"]
@@ -426,7 +426,7 @@ gix-status = { version = "^0.37.0", path = "../gix-status", optional = true, fea
     "worktree-rewrites",
 ] }
 gix-command = { version = "^0.12.1", path = "../gix-command", optional = true }
-gix-hook = { version = "^0.0.0", path = "../gix-hook", optional = true, features = ["run"] }
+gix-hook = { version = "^0.0.0", path = "../gix-hook", optional = true }
 gix-sequencer = { version = "^0.0.0", path = "../gix-sequencer", optional = true }
 gix-rebase = { version = "^0.0.0", path = "../gix-rebase", optional = true }
 

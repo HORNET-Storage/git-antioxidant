@@ -101,6 +101,114 @@ impl Inflate {
         }
     }
 
+    /// Like [`Self::rest()`], but drives the stream to [`Status::StreamEnd`] (verifying its Adler-32 checksum) and
+    /// detects decompressed bytes past `len`.
+    ///
+    /// Returns `(status, written)` where `written` is strictly greater than `len` if the stream produces extra output
+    /// beyond `len`.
+    pub fn rest_complete(
+        &mut self,
+        input: &[u8],
+        prefix: &[u8],
+        skip: usize,
+        out: &mut Vec<u8>,
+        len: usize,
+    ) -> Result<(Status, usize)> {
+        out.clear();
+        #[cfg(feature = "sirocco")]
+        {
+            if self.sirocco_done {
+                out.extend_from_slice(&prefix[skip..]);
+                return Ok((Status::StreamEnd, out.len()));
+            }
+            let Some(alloc_len) = skip.checked_add(len).and_then(|v| v.checked_add(1)) else {
+                return Err(message("Cannot allocate decompression buffer: size overflow").allocation_failure());
+            };
+            out.resize(alloc_len, 0);
+            out[..prefix.len()].copy_from_slice(prefix);
+            let p = self
+                .state
+                .decompress(input, out, true)
+                .map_err(sirocco_error)
+                .or_raise(|| message("Could not decode zip stream"))?;
+            self.sirocco_done = p.done;
+            let n = prefix.len() + p.output.len() - skip;
+            out.drain(..skip);
+            out.truncate(n.min(len));
+            let status = if p.done { Status::StreamEnd } else { Status::Ok };
+            Ok((status, n))
+        }
+        #[cfg(not(feature = "sirocco"))]
+        {
+            out.resize(len, 0);
+            let held = prefix.len() - skip;
+            out[..held].copy_from_slice(&prefix[skip..]);
+            let mut rest_input = input;
+            let mut dst = &mut out[held..];
+            let mut written_total = 0;
+            let mut stream_end = false;
+            while !dst.is_empty() {
+                let before_in = self.state.total_in();
+                let before_out = self.state.total_out();
+                let flush = if rest_input.is_empty() {
+                    FlushDecompress::Finish
+                } else {
+                    FlushDecompress::None
+                };
+                let status = self
+                    .state
+                    .decompress(rest_input, dst, flush)
+                    .or_raise(|| message("Could not decode zip stream"))?;
+                let consumed = (self.state.total_in() - before_in) as usize;
+                let written = (self.state.total_out() - before_out) as usize;
+                rest_input = &rest_input[consumed..];
+                dst = &mut dst[written..];
+                written_total += written;
+                if status == Status::StreamEnd {
+                    stream_end = true;
+                    break;
+                }
+                if consumed == 0 && written == 0 {
+                    break;
+                }
+            }
+            let total = held + written_total;
+            out.truncate(total);
+            if stream_end {
+                return Ok((Status::StreamEnd, total));
+            }
+            if total < len {
+                return Ok((Status::Ok, total));
+            }
+            let mut beyond = [0u8; 1];
+            loop {
+                let before_in = self.state.total_in();
+                let before_out = self.state.total_out();
+                let flush = if rest_input.is_empty() {
+                    FlushDecompress::Finish
+                } else {
+                    FlushDecompress::None
+                };
+                let status = self
+                    .state
+                    .decompress(rest_input, &mut beyond, flush)
+                    .or_raise(|| message("Could not decode zip stream"))?;
+                let consumed = (self.state.total_in() - before_in) as usize;
+                let written = (self.state.total_out() - before_out) as usize;
+                rest_input = &rest_input[consumed..];
+                if written > 0 {
+                    return Ok((status, total.saturating_add(written)));
+                }
+                if status == Status::StreamEnd {
+                    return Ok((Status::StreamEnd, total));
+                }
+                if consumed == 0 {
+                    return Ok((status, total));
+                }
+            }
+        }
+    }
+
     /// Ready this instance for decoding another data stream.
     pub fn reset(&mut self) {
         self.state.reset();

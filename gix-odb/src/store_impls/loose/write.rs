@@ -72,7 +72,13 @@ impl gix_object::Write for Store {
         to.write_all(&gix_object::encode::loose_header(kind, size))
             .or_raise(|| write_header_error(&self.path))?;
 
-        io::copy(&mut from, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        let copied = io::copy(&mut from, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        if copied != size {
+            gix_error::bail!(
+                gix_error::message!("Loose object stream size mismatch: wrote {copied} bytes, expected {size}")
+                    .with("path", self.path.as_path())
+            );
+        }
         to.flush().or_error()?;
         self.finalize_object(to)
     }
@@ -90,7 +96,13 @@ impl gix_object::Write for Store {
         to.write_all(&gix_object::encode::loose_header(kind, size))
             .or_raise(|| write_header_error(&self.path))?;
 
-        io::copy(&mut from, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        let copied = io::copy(&mut from, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        if copied != size {
+            gix_error::bail!(
+                gix_error::message!("Loose object stream size mismatch: wrote {copied} bytes, expected {size}")
+                    .with("path", self.path.as_path())
+            );
+        }
         to.flush().or_error()?;
         self.finalize_object_at(id, to)
     }
@@ -169,8 +181,8 @@ impl Store {
         // on any other platform that would be a legitimate error though.
         #[cfg(windows)]
         if let Err(err) = &res
-            && (err.error.kind() == std::io::ErrorKind::PermissionDenied
-                || err.error.kind() == std::io::ErrorKind::AlreadyExists)
+            && (err.error.kind() == std::io::ErrorKind::AlreadyExists
+                || (err.error.kind() == std::io::ErrorKind::PermissionDenied && object_path.is_file()))
         {
             return Ok(id);
         }

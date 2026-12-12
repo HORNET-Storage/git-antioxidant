@@ -163,6 +163,8 @@ pub struct Writer<W> {
     /// The offset of each entry written so far, by its index, by which a delta after it names it as its base.
     pack_offsets: Vec<u64>,
     written: u64,
+    /// Set once writing an entry fails mid-stream, leaving the output partially written.
+    failed: bool,
 }
 
 impl<W: Write> Writer<W> {
@@ -183,6 +185,7 @@ impl<W: Write> Writer<W> {
             num_entries,
             pack_offsets: exact_vec(num_entries as usize),
             written: header.len() as u64,
+            failed: false,
         })
     }
 
@@ -209,12 +212,14 @@ impl<W: Write> Writer<W> {
         }
         let offset = self.written;
         let header = entry.to_entry_header(self.entry_version, |index| offset - self.pack_offsets[index]);
+        self.failed = true;
         let header_len = header
             .write_to(entry.decompressed_size as u64, &mut self.output)
             .map_err(gix_hash::io::from_std_io)? as u64;
         self.output
             .write_all(&entry.compressed_data)
             .map_err(gix_hash::io::from_std_io)?;
+        self.failed = false;
         Ok(self.wrote(offset, header_len + entry.compressed_data.len() as u64))
     }
 
@@ -229,6 +234,7 @@ impl<W: Write> Writer<W> {
         compression: gix_zlib::Compression,
     ) -> Result<u64> {
         self.ensure_room()?;
+        self.failed = true;
         let offset = self.written;
         let mut counted = Counted {
             inner: &mut self.output,
@@ -243,6 +249,7 @@ impl<W: Write> Writer<W> {
         compressed.flush().map_err(gix_hash::io::from_std_io)?;
         drop(compressed);
         let len = counted.count;
+        self.failed = false;
         Ok(self.wrote(offset, len))
     }
 
@@ -256,6 +263,7 @@ impl<W: Write> Writer<W> {
         content: &mut dyn Read,
     ) -> Result<u64> {
         self.ensure_room()?;
+        self.failed = true;
         let offset = self.written;
         let mut counted = Counted {
             inner: &mut self.output,
@@ -268,12 +276,17 @@ impl<W: Write> Writer<W> {
         copy_exactly(content, size, &mut stored)?;
         stored.finish().map_err(gix_hash::io::from_std_io)?;
         let len = counted.count;
+        self.failed = false;
         Ok(self.wrote(offset, len))
     }
 
     /// Write the pack's trailer, the hash of every byte before it, once the number of entries that the pack was made for
     /// were written, and return the output with that hash.
     pub fn finish(mut self) -> Result<(W, gix_hash::ObjectId)> {
+        ensure!(
+            !self.failed,
+            "Cannot finish pack writer after an earlier write failed mid-entry"
+        );
         ensure!(
             self.pack_offsets.len() == self.num_entries as usize,
             "The pack was made for {} entries, and {} were written",
@@ -290,6 +303,10 @@ impl<W: Write> Writer<W> {
     }
 
     fn ensure_room(&self) -> Result<()> {
+        ensure!(
+            !self.failed,
+            "Cannot continue writing pack after an earlier write failed mid-entry"
+        );
         ensure!(
             self.pack_offsets.len() < self.num_entries as usize,
             "The pack was made for {} entries, and holds them all already",

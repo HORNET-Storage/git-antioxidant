@@ -91,6 +91,21 @@ impl Proof {
                 self.tail.len()
             );
         }
+        if len < BLOCK_LEN as u64 {
+            if self.state != to_bytes(INITIAL_STATE) {
+                bail!(
+                    "The size proof of {id} has a non-initial SHA-1 state even though a {kind} of {size} bytes has no full blocks"
+                        .corrupted()
+                );
+            }
+            let expected_header = gix_object::encode::loose_header(kind, size);
+            if !self.tail.starts_with(&expected_header) {
+                bail!(
+                    "The size proof of {id} does not start with the loose header for a {kind} of {size} bytes"
+                        .corrupted()
+                );
+            }
+        }
 
         // Pad the tail as SHA-1 pads what it hashes: with a 1 bit, then 0 bits up to the last 8 bytes of a block, which
         // hold the number of bits hashed. Where the tail leaves less room than that, the padding fills another block.
@@ -144,7 +159,7 @@ fn hashed_len(kind: Kind, size: u64) -> Option<u64> {
 /// The bytes of the SHA-1 `state`, as SHA-1 writes its result.
 fn to_bytes(state: [u32; 5]) -> [u8; 20] {
     let mut bytes = [0; 20];
-    for (chunk, word) in bytes.chunks_exact_mut(4).zip(state) {
+    for (chunk, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         chunk.copy_from_slice(&word.to_be_bytes());
     }
     bytes
