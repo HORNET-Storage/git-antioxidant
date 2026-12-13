@@ -125,6 +125,7 @@ where
                             pack_cache,
                         );
 
+                        let mut found_idx = idx;
                         let res = match res {
                             Ok(r) => Ok((
                                 gix_object::Data {
@@ -177,19 +178,19 @@ where
                                     })?
                                     .0
                                     .kind;
-                                let outcome = if let Some(res) = snapshot
+                                let (matched_idx, outcome) = if let Some(res) = snapshot
                                     .indices
                                     .get_mut(idx)
                                     .map(|index| index.lookup(id))
                                     .transpose()?
                                     .flatten()
                                 {
-                                    res
+                                    (idx, res)
                                 } else {
                                     let mut out = None;
-                                    for index in &mut snapshot.indices {
-                                        out = index.lookup(id)?;
-                                        if out.is_some() {
+                                    for (j, index) in snapshot.indices.iter_mut().enumerate() {
+                                        if let Some(res) = index.lookup(id)? {
+                                            out = Some((j, res));
                                             break;
                                         }
                                     }
@@ -205,6 +206,7 @@ where
                                         },
                                     }
                                 };
+                                found_idx = matched_idx;
                                 let handle::index_lookup::Outcome {
                                     object_index: handle::IndexForObjectInPack { pack_id, pack_offset },
                                     index_file,
@@ -266,8 +268,8 @@ where
                             }
                         }?;
 
-                        if idx != 0 && idx < snapshot.indices.len() {
-                            snapshot.indices.swap(0, idx);
+                        if found_idx != 0 && found_idx < snapshot.indices.len() {
+                            snapshot.indices.swap(0, found_idx);
                         }
                         return Ok(Some(res));
                     }
@@ -536,7 +538,7 @@ where
                             entry_size: entry.header_size() + entry_size_past_header,
                         };
 
-                        if idx != 0 && idx < snapshot.indices.len() {
+                        if idx != 0 {
                             snapshot.indices.swap(0, idx);
                         }
                         return Ok(Some(location));

@@ -66,13 +66,26 @@ impl gix_object::Write for Store {
         &self,
         kind: gix_object::Kind,
         size: u64,
-        mut from: &mut dyn io::Read,
+        from: &mut dyn io::Read,
     ) -> Result<gix_hash::ObjectId> {
         let mut to = self.dest()?;
         to.write_all(&gix_object::encode::loose_header(kind, size))
             .or_raise(|| write_header_error(&self.path))?;
 
-        let copied = io::copy(&mut from, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        let mut limited = io::Read::take(from, size.saturating_add(1));
+        let copied = io::copy(&mut limited, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        if size == u64::MAX && copied == size {
+            let mut extra = [0_u8; 1];
+            let read_extra = limited.into_inner().read(&mut extra).or_raise(|| stream_data_error(&self.path))?;
+            if read_extra > 0 {
+                gix_error::bail!(
+                    gix_error::message!(
+                        "Loose object stream size mismatch: stream exceeded {size} bytes"
+                    )
+                    .with("path", self.path.as_path())
+                );
+            }
+        }
         if copied != size {
             gix_error::bail!(
                 gix_error::message!("Loose object stream size mismatch: wrote {copied} bytes, expected {size}")
@@ -89,14 +102,27 @@ impl gix_object::Write for Store {
         &self,
         kind: gix_object::Kind,
         size: u64,
-        mut from: &mut dyn io::Read,
+        from: &mut dyn io::Read,
         id: gix_hash::ObjectId,
     ) -> Result<gix_hash::ObjectId> {
         let mut to = self.compressed_tempfile()?;
         to.write_all(&gix_object::encode::loose_header(kind, size))
             .or_raise(|| write_header_error(&self.path))?;
 
-        let copied = io::copy(&mut from, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        let mut limited = io::Read::take(from, size.saturating_add(1));
+        let copied = io::copy(&mut limited, &mut to).or_raise(|| stream_data_error(&self.path))?;
+        if size == u64::MAX && copied == size {
+            let mut extra = [0_u8; 1];
+            let read_extra = limited.into_inner().read(&mut extra).or_raise(|| stream_data_error(&self.path))?;
+            if read_extra > 0 {
+                gix_error::bail!(
+                    gix_error::message!(
+                        "Loose object stream size mismatch: stream exceeded {size} bytes"
+                    )
+                    .with("path", self.path.as_path())
+                );
+            }
+        }
         if copied != size {
             gix_error::bail!(
                 gix_error::message!("Loose object stream size mismatch: wrote {copied} bytes, expected {size}")

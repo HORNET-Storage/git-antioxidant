@@ -104,6 +104,7 @@ impl Inflate {
     /// Like [`Self::rest()`], but drives the stream to [`Status::StreamEnd`] (verifying its Adler-32 checksum) and
     /// detects decompressed bytes past `len`.
     ///
+    /// `skip` must not exceed `prefix.len()`, and `len` must fit at least `prefix[skip..]`.
     /// Returns `(status, written)` where `written` is strictly greater than `len` if the stream produces extra output
     /// beyond `len`.
     pub fn rest_complete(
@@ -118,12 +119,19 @@ impl Inflate {
         #[cfg(feature = "sirocco")]
         {
             if self.sirocco_done {
-                out.extend_from_slice(&prefix[skip..]);
+                let tail = &prefix[skip..];
+                out.try_reserve_exact(tail.len())
+                    .map_err(|_| message("Cannot allocate decompression buffer").allocation_failure())?;
+                out.extend_from_slice(tail);
                 return Ok((Status::StreamEnd, out.len()));
             }
             let Some(alloc_len) = skip.checked_add(len).and_then(|v| v.checked_add(1)) else {
-                return Err(message("Cannot allocate decompression buffer: size overflow").allocation_failure());
+                return Err(message("Cannot allocate decompression buffer: size overflow")
+                    .allocation_failure()
+                    .into());
             };
+            out.try_reserve_exact(alloc_len)
+                .map_err(|_| message("Cannot allocate decompression buffer").allocation_failure())?;
             out.resize(alloc_len, 0);
             out[..prefix.len()].copy_from_slice(prefix);
             let p = self
@@ -133,13 +141,15 @@ impl Inflate {
                 .or_raise(|| message("Could not decode zip stream"))?;
             self.sirocco_done = p.done;
             let n = prefix.len() + p.output.len() - skip;
+            let status = if p.done { Status::StreamEnd } else { Status::Ok };
             out.drain(..skip);
             out.truncate(n.min(len));
-            let status = if p.done { Status::StreamEnd } else { Status::Ok };
             Ok((status, n))
         }
         #[cfg(not(feature = "sirocco"))]
         {
+            out.try_reserve_exact(len)
+                .map_err(|_| message("Cannot allocate decompression buffer").allocation_failure())?;
             out.resize(len, 0);
             let held = prefix.len() - skip;
             out[..held].copy_from_slice(&prefix[skip..]);

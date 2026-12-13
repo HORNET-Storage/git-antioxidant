@@ -84,6 +84,7 @@ where
                                 })
                                 .transpose()
                         });
+                        let mut found_idx = idx;
                         let res = match res {
                             Ok(header) => Ok(header.into()),
                             Err(err) => {
@@ -113,19 +114,19 @@ where
                                             .with("base_id", base_id.to_string())
                                             .with("object_id", id.to_string())
                                     })?;
-                                let outcome = if let Some(res) = snapshot
+                                let (matched_idx, outcome) = if let Some(res) = snapshot
                                     .indices
                                     .get_mut(idx)
                                     .map(|index| index.lookup(id))
                                     .transpose()?
                                     .flatten()
                                 {
-                                    res
+                                    (idx, res)
                                 } else {
                                     let mut out = None;
-                                    for index in &mut snapshot.indices {
-                                        out = index.lookup(id)?;
-                                        if out.is_some() {
+                                    for (j, index) in snapshot.indices.iter_mut().enumerate() {
+                                        if let Some(res) = index.lookup(id)? {
+                                            out = Some((j, res));
                                             break;
                                         }
                                     }
@@ -141,6 +142,7 @@ where
                                         },
                                     }
                                 };
+                                found_idx = matched_idx;
                                 let handle::index_lookup::Outcome {
                                     object_index: handle::IndexForObjectInPack { pack_id, pack_offset },
                                     index_file,
@@ -180,8 +182,8 @@ where
                             }
                         }?;
 
-                        if idx != 0 && idx < snapshot.indices.len() {
-                            snapshot.indices.swap(0, idx);
+                        if found_idx != 0 && found_idx < snapshot.indices.len() {
+                            snapshot.indices.swap(0, found_idx);
                         }
                         return Ok(Some(res));
                     }

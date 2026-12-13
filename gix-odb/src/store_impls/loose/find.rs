@@ -146,51 +146,65 @@ impl Store {
 
         let context = || Message::new("Could not read loose object header").with("path", path);
         let mut compressed = [0_u8; 512];
-        let mut filled = 0;
-        while filled < compressed.len() {
-            match file.read(&mut compressed[filled..]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err).or_raise(context),
+        let mut header = [0_u8; HEADER_MAX_SIZE];
+        let mut decompress = gix_zlib::Decompress::new();
+        let mut total_read = 0_usize;
+        let mut header_len = 0_usize;
+        let mut stream_end = false;
+
+        while header_len < header.len() && !header[..header_len].contains(&0) && !stream_end {
+            let n = loop {
+                match file.read(&mut compressed) {
+                    Ok(n) => break n,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(err).or_raise(context),
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            total_read += n;
+            let mut slice = &compressed[..n];
+            while !slice.is_empty()
+                && header_len < header.len()
+                && !header[..header_len].contains(&0)
+                && !stream_end
+            {
+                let before_in = decompress.total_in();
+                let before_out = decompress.total_out();
+                let status = decompress
+                    .decompress(slice, &mut header[header_len..], gix_zlib::FlushDecompress::None)
+                    .or_raise(|| Message::new("Could not decode zip stream"))
+                    .or_raise(context)?;
+                let consumed_in = (decompress.total_in() - before_in) as usize;
+                let consumed_out = (decompress.total_out() - before_out) as usize;
+                slice = &slice[consumed_in..];
+                header_len += consumed_out;
+                match status {
+                    gix_zlib::Status::StreamEnd => stream_end = true,
+                    gix_zlib::Status::BufError if consumed_in == 0 && consumed_out == 0 => {
+                        if !slice.is_empty() {
+                            bail!(
+                                corruption(
+                                    "Could not read loose object header: the zlib status indicated an error, status was 'BufError'",
+                                )
+                                .with("path", path)
+                            );
+                        }
+                        break;
+                    }
+                    gix_zlib::Status::Ok | gix_zlib::Status::BufError => {
+                        if consumed_in == 0 && consumed_out == 0 {
+                            break;
+                        }
+                    }
+                }
             }
         }
-        if filled == 0 {
+        if total_read == 0 {
             bail!(gix_error::corruption("Empty loose object file").with("path", path));
         }
-        let mut header = [0_u8; HEADER_MAX_SIZE];
-        let mut inflate = gix_zlib::Inflate::default();
-        let (status, _consumed_in, consumed_out) =
-            inflate.prefix(&compressed[..filled], &mut header).or_raise(context)?;
-
-        if status == gix_zlib::Status::BufError {
-            bail!(
-                corruption(
-                    "Could not read loose object header: the zlib status indicated an error, status was 'BufError'",
-                )
-                .with("path", path)
-            );
-        }
-        if filled == compressed.len() && status != gix_zlib::Status::StreamEnd && !header[..consumed_out].contains(&0) {
-            let map = match mmap::read_only(path) {
-                Ok(map) => map,
-                Err(err) => return Err(err).or_raise(context),
-            };
-            inflate.reset();
-            let (status, _consumed_in, consumed_out) = inflate.prefix(&map, &mut header).or_raise(context)?;
-            if status == gix_zlib::Status::BufError {
-                bail!(
-                    corruption(
-                        "Could not read loose object header: the zlib status indicated an error, status was 'BufError'",
-                    )
-                    .with("path", path)
-                );
-            }
-            let (kind, size, header_size) =
-                gix_object::decode::loose_header(&header[..consumed_out]).or_raise(context)?;
-            return Ok((kind, size, header_size));
-        }
-        let (kind, size, header_size) = gix_object::decode::loose_header(&header[..consumed_out]).or_raise(context)?;
+        let (kind, size, header_size) = gix_object::decode::loose_header(&header[..header_len]).or_raise(context)?;
         Ok((kind, size, header_size))
     }
 
@@ -231,7 +245,7 @@ impl Store {
         // If the first inflate already reached the end of the stream, the fixed-size `header` buffer
         // contains the complete decompressed object, so we can skip a second streaming inflate pass.
         out.clear();
-        out.try_reserve(size_usize.saturating_add(header_size))
+        out.try_reserve(size_usize.saturating_add(header_size).saturating_add(1))
             .or_raise(|| message!("Cannot store loose object of {size} bytes in memory"))?;
         if status == gix_zlib::Status::StreamEnd {
             out.extend_from_slice(&header[header_size..consumed_out]);
