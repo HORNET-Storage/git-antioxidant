@@ -2579,6 +2579,7 @@ dependencies = [
  "gix-testtools",
  "gix-zlib",
  "sha1",
+ "sha2",
 ]
 
 [[package]]

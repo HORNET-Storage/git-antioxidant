@@ -18,19 +18,32 @@ use gix_error::{Result, bail};
 
 use crate::ProvenSize;
 
-/// The bytes of a pack's header and trailer: the 12-byte header and the 20-byte SHA-1 checksum.
-pub const PACK_HEADER_AND_TRAILER: u64 = 32;
+/// The bytes of a SHA-1 pack's header and trailer: the 12-byte header and the 20-byte SHA-1 checksum.
+pub const PACK_HEADER_AND_TRAILER_SHA1: u64 = 32;
+
+/// The bytes of a SHA-256 pack's header and trailer: the 12-byte header and the 32-byte SHA-256 checksum.
+pub const PACK_HEADER_AND_TRAILER_SHA256: u64 = 44;
+
+/// The bytes of a SHA-1 pack's header and trailer, kept under its original name.
+pub const PACK_HEADER_AND_TRAILER: u64 = PACK_HEADER_AND_TRAILER_SHA1;
+
+/// The bytes of a pack's header and trailer for `hash_kind`: the 12-byte header and the hash checksum
+/// (`32` bytes for SHA-1, `44` bytes for SHA-256).
+pub fn pack_header_and_trailer(hash_kind: gix_hash::Kind) -> u64 {
+    12 + hash_kind.len_in_bytes() as u64
+}
 
 /// The most bytes that a pack entry takes besides the compressed data of its object or delta.
 ///
 /// The type and size of a whole object take up to 10 bytes. A delta also names its base, with an offset of up to 10
-/// bytes or a hash of 20 bytes. That still fits, because Git keeps each delta under half the size of its object minus
-/// the length of a hash.
+/// bytes or a hash of 20 bytes (SHA-1) or 32 bytes (SHA-256). That still fits, because Git keeps each delta under half
+/// the size of its object minus the length of a hash.
 pub const PACK_ENTRY_HEADER: u64 = 10;
 
-/// The most bytes that an object adds to its content in a stream of objects: the size-proof line before it, of at most
-/// 300 bytes, its header line, and the newline after its content, as pillar 12 sends them.
-pub const OBJECT_STREAM_OVERHEAD: u64 = 370;
+/// The most bytes that an object adds to its content in a stream of objects: the size-proof line before it (up to 291
+/// bytes for SHA-256 text or 139 bytes binary), its header line (up to 93 bytes for SHA-256), and the newline after
+/// its content, as pillar 12 sends them.
+pub const OBJECT_STREAM_OVERHEAD: u64 = 400;
 
 /// The most bytes that zlib writes for `len` bytes with its default window and memory settings, at any compression
 /// level, its header and checksum included: `len + (len >> 12) + (len >> 14) + (len >> 25) + 13`, as zlib's
@@ -55,12 +68,29 @@ pub fn pack_entry(size: ProvenSize) -> u64 {
     entry(size.size())
 }
 
-/// The most bytes that a pack of objects of the proven `sizes` may take: the caps of their entries, and its header and
-/// trailer. `None` if that doesn't fit into 64 bits.
-pub fn pack(sizes: impl IntoIterator<Item = ProvenSize>) -> Option<u64> {
+/// The most bytes that a pack of `hash_kind` holding objects of the proven `sizes` may take: the caps of their
+/// entries, and its header and trailer. `None` if that doesn't fit into 64 bits.
+pub fn pack_for(hash_kind: gix_hash::Kind, sizes: impl IntoIterator<Item = ProvenSize>) -> Option<u64> {
     sizes
         .into_iter()
-        .try_fold(PACK_HEADER_AND_TRAILER, |cap, size| cap.checked_add(pack_entry(size)))
+        .try_fold(pack_header_and_trailer(hash_kind), |cap, size| {
+            cap.checked_add(pack_entry(size))
+        })
+}
+
+/// The most bytes that a pack of objects of the proven `sizes` may take: the caps of their entries, and its header and
+/// trailer. `None` if that doesn't fit into 64 bits.
+///
+/// The header and trailer length follows the hash kind of `sizes` (32 bytes for SHA-1, 44 bytes for SHA-256), using
+/// the maximum if `sizes` mix hash kinds, or 32 bytes if `sizes` is empty.
+pub fn pack(sizes: impl IntoIterator<Item = ProvenSize>) -> Option<u64> {
+    let mut header_and_trailer = PACK_HEADER_AND_TRAILER_SHA1;
+    let mut entries = 0_u64;
+    for size in sizes {
+        header_and_trailer = header_and_trailer.max(pack_header_and_trailer(size.hash_kind()));
+        entries = entries.checked_add(pack_entry(size))?;
+    }
+    header_and_trailer.checked_add(entries)
 }
 
 /// The most bytes that a stream of objects of the proven `sizes` may take, each with its size-proof line, as pillar 12
@@ -162,12 +192,12 @@ impl Waiting {
     }
 }
 
-/// [`deflate_bound()`] of a length that SHA-1 hashes, which leaves it room.
+/// [`deflate_bound()`] of a length that SHA-1 or SHA-256 hashes, which leaves it room.
 fn bound(len: u64) -> u64 {
-    deflate_bound(len).expect("SHA-1 hashes at most an eighth of what fits into 64 bits")
+    deflate_bound(len).expect("SHA-1 and SHA-256 hash at most an eighth of what fits into 64 bits")
 }
 
-/// The cap of a pack entry that holds an object of `size` bytes, a size that SHA-1 hashes.
+/// The cap of a pack entry that holds an object of `size` bytes, a size that SHA-1 or SHA-256 hashes.
 fn entry(size: u64) -> u64 {
     PACK_ENTRY_HEADER + bound(size)
 }

@@ -1120,7 +1120,7 @@ See its [README.md](gix-lock/README.md).
     * [ ] Some examples
 
 ### gix-size-proof
-* [x] make and check the size proofs of pillar 3 of trust-minimized Git: the SHA-1 state before the last block of an object
+* [x] make and check the size proofs of pillar 3 of trust-minimized Git: the SHA-1 or SHA-256 state before the last block of an object
   and the bytes after it, which prove the object's size from its hash
 * [x] the caps of pillar 3 on what downloading objects of proven sizes may take: zlib's bound, loose objects, pack entries,
   packs, streams of objects and streams compressed on the connection

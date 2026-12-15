@@ -1,6 +1,6 @@
-//! Proofs are checked against the hashes that `gix-hash` computes with collision detection, and the caps against the
-//! loose objects and packs that Git writes, and the zlib streams that `gix-zlib` writes, of random data, which zlib
-//! can't compress.
+//! Proofs are checked against the hashes that `gix-hash` computes (with collision detection for SHA-1), and the caps
+//! against the loose objects and packs that Git writes, and the zlib streams that `gix-zlib` writes, of random data,
+//! which zlib can't compress.
 
 use gix_hash::ObjectId;
 use gix_object::Kind;
@@ -25,13 +25,23 @@ fn random_bytes(len: usize, seed: u64) -> Vec<u8> {
     bytes
 }
 
-/// The SHA-1 hash of the object of `kind` with `content`, computed with collision detection.
-fn object_id(kind: Kind, content: &[u8]) -> TestResult<ObjectId> {
-    Ok(gix_object::compute_hash(gix_hash::Kind::Sha1, kind, content)?)
+/// The hash of the object of `kind` with `content` under `hash_kind`, computed with collision detection for SHA-1.
+fn object_id_for(hash_kind: gix_hash::Kind, kind: Kind, content: &[u8]) -> TestResult<ObjectId> {
+    Ok(gix_object::compute_hash(hash_kind, kind, content)?)
 }
 
-/// The proven size of the object of `kind` with `content`, as a client gets it from the object's proof.
+/// The SHA-1 hash of the object of `kind` with `content`, computed with collision detection.
+fn object_id(kind: Kind, content: &[u8]) -> TestResult<ObjectId> {
+    object_id_for(gix_hash::Kind::Sha1, kind, content)
+}
+
+/// The proven size of the object of `kind` with `content` under `hash_kind`, as a client gets it from its proof.
+fn proven_for(hash_kind: gix_hash::Kind, kind: Kind, content: &[u8]) -> TestResult<ProvenSize> {
+    let id = object_id_for(hash_kind, kind, content)?;
+    Ok(Proof::new(hash_kind, kind, content).verify(&id, kind, content.len() as u64)?)
+}
+
+/// The SHA-1 proven size of the object of `kind` with `content`, as a client gets it from the object's proof.
 fn proven(kind: Kind, content: &[u8]) -> TestResult<ProvenSize> {
-    let id = object_id(kind, content)?;
-    Ok(Proof::new(kind, content).verify(&id, kind, content.len() as u64)?)
+    proven_for(gix_hash::Kind::Sha1, kind, content)
 }
